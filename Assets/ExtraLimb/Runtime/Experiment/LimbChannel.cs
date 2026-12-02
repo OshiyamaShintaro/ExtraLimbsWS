@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ExtraLimb.Body;
 using ExtraLimb.Core;
 using ExtraLimb.Limb;
@@ -18,6 +19,8 @@ namespace ExtraLimb.Experiment
         readonly float[] channelMin = new float[6], channelMax = new float[6];
         bool recenterRequested = true, forwardRequested, wasInputValid;
         bool mountCompletedPending, geometryChanged, loadForwardPending;
+        bool gainsDirty = true;
+        string gainsReport = "";
         Transform targetMarker;
 
         // ログの再生（Step 4-4）：次の計算で使う、記録の基準姿勢と前の向き
@@ -57,6 +60,12 @@ namespace ExtraLimb.Experiment
 
         /// <summary>入力の6つの値の、Re-center からの最小・最大があるか。</summary>
         public bool HasChannelRange { get; private set; }
+
+        /// <summary>可動域から決めた軸ごとのゲイン（使っていなければ null。2026-12-02）。</summary>
+        public AxisGains Gains => Pipeline.AxisGains;
+
+        /// <summary>軸ごとのゲインを決めたときの警告（なければ空）。</summary>
+        public string GainWarnings { get; private set; } = "";
 
         /// <summary>Re-centerして、基準位置で腕を解いた直後。</summary>
         public event Action Recentered;
@@ -109,6 +118,25 @@ namespace ExtraLimb.Experiment
 
         internal void OnGeometryChanged() => geometryChanged = true;
 
+        /// <summary>次の計算で、軸ごとのゲインを決め直す（可動域・ターゲット・生やす位置・型が変わったとき）。</summary>
+        internal void InvalidateGains() => gainsDirty = true;
+
+        // 可動域とターゲットから軸ごとのゲインを決め、変わったら記録に残す
+        void UpdateGains()
+        {
+            gainsDirty = false;
+            var warnings = new List<string>();
+            var gains = owner.ComputeGains(this, warnings);
+            Pipeline.AxisGains = gains;
+            GainWarnings = string.Join("\n", warnings);
+            string report = gains != null ? gains.Describe() + (warnings.Count > 0 ? $"（警告：{string.Join("／", warnings)}）" : "") : "";
+            if (report == gainsReport) return;
+            gainsReport = report;
+            owner.Raise(SessionEventTypes.RangeGains, Subject, "gains", "", report,
+                gains != null ? $"{Label}の追加肢：可動域から決めたゲイン：{report}" : $"{Label}の追加肢：可動域から決めたゲインを使いません（共通のゲイン）",
+                ChangeOrigins.System);
+        }
+
         /// <summary>
         /// 動かすかどうか。止めると腕を隠し、再開すると Re-center する。
         /// 隠している間は骨が縮んでいて腕の長さを測れないので、出したときに届く範囲と基準位置を測り直す。
@@ -134,6 +162,8 @@ namespace ExtraLimb.Experiment
             Config = (newConfig ?? new LimbRuntimeConfig()).Clone();
             Config.grasp ??= new GraspTriggerConfig();
             Pipeline.Apply(Config);
+            // 入力の部位・型が変わると可動域（u）も変わるので、ゲインを決め直す
+            gainsDirty = true;
             if (Mount != null && Config.attachPointId != previousAttachPoint && !Mount.MountTo(Config.attachPointId))
                 Config.attachPointId = Mount.CurrentId;
         }
@@ -198,6 +228,8 @@ namespace ExtraLimb.Experiment
                     Pipeline.ResetFilter();
                 }
                 if (forwardRequested) RecordForward(referencePose, inputPose);
+                // 軸ごとのゲインは、Re-center（楽な姿勢）・付け替えの終わり・可動域やターゲットが変わったときに、そのときの体の位置で決める
+                if (gainsDirty || recentered || notifyMount) UpdateGains();
                 Pipeline.Step(referencePose, inputPose, Time.deltaTime);
                 if (recentered) HasChannelRange = false;
                 UpdateChannelRange(Pipeline.LastChannels);

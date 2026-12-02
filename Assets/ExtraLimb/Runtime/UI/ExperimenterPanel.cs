@@ -113,6 +113,11 @@ namespace ExtraLimb.UI
         ConditionPlan listedPlan;
         readonly List<Button> sequenceButtons = new List<Button>();
 
+        // 可動域のキャリブレーション（2026-12-02）
+        Foldout rangeSection;
+        Label rangeStatusLabel, rangeInstructionLabel, rangeLiveLabel, rangeAxesLabel, rangeGainsLabel;
+        Button rangeStartButton, rangeCaptureButton, rangeBackButton, rangeCancelButton;
+
         // リーチング課題
         Foldout reachSection;
         Label reachRingLabel, reachReachableLabel, reachLiveLabel, reachMessageLabel;
@@ -327,6 +332,7 @@ namespace ExtraLimb.UI
             BuildParticipantSection(scroll);
             BuildDemoSection(scroll);
             BuildRunnerSection(scroll);
+            BuildRangeSection(scroll);
             BuildReachSection(scroll);
             BuildLimbSection(scroll);
             BuildRecordSection(scroll);
@@ -528,6 +534,26 @@ namespace ExtraLimb.UI
             Text("押すとその条件を読み込みます", "el-muted", sequenceSection);
             sequenceList = new VisualElement();
             sequenceSection.Add(sequenceList);
+        }
+
+        // 可動域のキャリブレーション：ブロックの始めに、トラッカーの確認の後で測る（このシーンで可動域を使うときだけ出す）
+        void BuildRangeSection(VisualElement parent)
+        {
+            if (runner == null || !session.UseRangeCalibration) return;
+            rangeSection = Section(parent, "可動域のキャリブレーション", true);
+            rangeStatusLabel = Text("", null, rangeSection);
+            rangeInstructionLabel = Text("", "el-caution", rangeSection);
+            rangeLiveLabel = Text("", "el-muted", rangeSection);
+            var row = Row(rangeSection);
+            rangeStartButton = Btn(row, "可動域を測る", () => runner.StartRangeCalibration(), true);
+            rangeCaptureButton = Btn(row, Key("記録", "B"), () => runner.CaptureRangePose(), true);
+            rangeBackButton = Btn(row, "1つ戻る", () => runner.BackRangePose(), true);
+            rangeCancelButton = Btn(row, Key("やめる", "Esc"), () => runner.CancelRangeCalibration(), true);
+            rangeAxesLabel = Text("", null, rangeSection);
+            rangeGainsLabel = Text("", null, rangeSection);
+            Text($"可動域の {session.ReachFraction * 100f:F0}% で指先が一番外のターゲットに届くよう、軸と向きごとにゲインを決めます。" +
+                 "楽な姿勢が可動域の端になる軸（足首・膝の上下と前後）は、休めの手先をターゲットの範囲の端より少し外に置きます。左の追加肢は右で測った値を左右反転して使います",
+                "el-muted", rangeSection);
         }
 
         void BuildReachSection(VisualElement parent)
@@ -1011,6 +1037,7 @@ namespace ExtraLimb.UI
             RefreshParticipant();
             RefreshDemo();
             RefreshRunner();
+            RefreshRange();
             RefreshReach();
             var channel = session.Selected;
             if (channel != null)
@@ -1311,7 +1338,15 @@ namespace ExtraLimb.UI
             var spec = runner.Current;
             int block = spec != null ? spec.block : -1;
             string ring = block >= 0 && runner.RingBlock == block ? "円：このブロックで置き直し済み" : "円：ブロックの最初の開始で置き直します";
-            return $"準備　{(hasPlan ? "提示順：済み" : "提示順：まだ")}　{(bodyDone ? "体の寸法：済み" : "体の寸法：まだ（反映を押す）")}\n{trackers}\n{ring}";
+            string range = "";
+            if (session.UseRangeCalibration && hasPlan)
+            {
+                var site = runner.RangeSite;
+                range = !RangeRecipes.Has(site) ? ""
+                    : session.RangeOf(site) != null ? $"\n可動域：済み（{BodySiteNames.Japanese(site)}）"
+                    : $"\n可動域：まだ（{BodySiteNames.Japanese(site)}。トラッカーの確認の後で測る）";
+            }
+            return $"準備　{(hasPlan ? "提示順：済み" : "提示順：まだ")}　{(bodyDone ? "体の寸法：済み" : "体の寸法：まだ（反映を押す）")}\n{trackers}{range}\n{ring}";
         }
 
         void RefreshRunner()
@@ -1391,6 +1426,8 @@ namespace ExtraLimb.UI
             else if (!running && phase != TrialPhase.Rating && phase != TrialPhase.Finished && runner.HasPlan
                      && (spec == null || phase == TrialPhase.Done || phase == TrialPhase.Break) && runner.CurrentIndex + 1 < plan.Count) primary = nextButton;
             if (needsCheck && !checking) primary = trackerCheckButton;
+            // 可動域を測るまでは、可動域の欄の「可動域を測る」を塗る（ここのボタンは塗らない）
+            else if (phase == TrialPhase.Ready && (runner.NeedsRangeCalibration || runner.RangeRun.IsActive)) primary = null;
             foreach (var button in new[] { recenterButton, startButton, nextButton, trackerCheckButton }) button.EnableInClassList(PrimaryClass, button == primary);
             createPlanButton?.EnableInClassList(PrimaryClass, !runner.HasPlan);
 
@@ -1442,6 +1479,106 @@ namespace ExtraLimb.UI
             }
         }
 
+        void RefreshRange()
+        {
+            if (runner == null || rangeSection == null) return;
+            var run = runner.RangeRun;
+            bool active = run.IsActive;
+            bool busy = runner.IsRunning || runner.Phase == TrialPhase.Rating || runner.TrackerCheck.IsActive;
+            var site = runner.RangeSite;
+            bool measurable = RangeRecipes.Has(site);
+            var range = measurable ? session.RangeOf(site) : null;
+            Show(rangeStartButton, !active);
+            rangeStartButton.SetEnabled(!busy && measurable);
+            SetText(rangeStartButton, range != null ? "可動域を測り直す" : "可動域を測る");
+            // 実験モードでは、そのブロックの条件を読み込んでから（右の追加肢の入力がその部位になってから）測る
+            bool loaded = !runner.IsExperimentMode || runner.Phase == TrialPhase.Ready;
+            rangeStartButton.EnableInClassList(PrimaryClass, runner.NeedsRangeCalibration && !runner.NeedsTrackerCheck && loaded);
+            Show(rangeCaptureButton, active);
+            rangeCaptureButton.EnableInClassList(PrimaryClass, active);
+            Show(rangeBackButton, active);
+            rangeBackButton.SetEnabled(active && run.Index > 0);
+            Show(rangeCancelButton, active);
+            if (!rangeSection.value) return;
+
+            // 部位ごとの済み・まだ
+            var parts = new List<string>();
+            foreach (var input in session.InputSites)
+            {
+                var right = BodySites.OnSide(input, left: false);
+                if (!RangeRecipes.Has(right)) continue;
+                var measured = session.RangeOf(right);
+                parts.Add($"{BodySiteNames.Japanese(right)} {(measured != null ? "済み" : "まだ")}");
+            }
+            SetText(rangeStatusLabel, parts.Count > 0 ? "測った部位：" + string.Join("　", parts) : "測る部位がありません");
+
+            // 今の姿勢の案内
+            string instruction = "";
+            if (active)
+            {
+                var pose = run.Current;
+                if (pose != null)
+                {
+                    instruction = $"{BodySiteNames.Japanese(run.Site)}　姿勢 {run.Index + 1}/{run.Count}：{pose.name}\n" +
+                                  $"HMD：{ConditionRunner.RangePrompt(pose).Replace("\n", "")}\n" +
+                                  (pose.neutral ? "参加者が楽な姿勢で止まったら B（ここで Re-center します。課題の始めもこの姿勢です）"
+                                                : "参加者がその姿勢で止まったら B");
+                }
+                else if (runner.RangeError.Length > 0)
+                {
+                    instruction = $"可動域を使えません。「1つ戻る」で測り直してください：\n・{runner.RangeError.Replace("\n", "\n・")}";
+                }
+            }
+            else if (runner.NeedsRangeCalibration)
+            {
+                string siteName = BodySiteNames.Japanese(site);
+                instruction = runner.NeedsTrackerCheck ? $"トラッカーの確認の後で、{siteName}の可動域を測ってください（測るまで開始できません）"
+                    : !loaded ? $"次の条件を読み込んでから（PgDn）、{siteName}の可動域を測ってください（測るまで開始できません）"
+                    : $"{siteName}の可動域をまだ測っていません。「可動域を測る」を押してください（測るまで開始できません）";
+            }
+            else if (!measurable && site != BodySite.Unknown)
+            {
+                instruction = $"{BodySiteNames.Japanese(site)}は可動域を測りません（今の共通のゲインのまま）";
+            }
+            ShowText(rangeInstructionLabel, instruction);
+            rangeInstructionLabel.EnableInClassList("el-warn", active && run.Current == null);
+
+            // 測っている間：今の入力の、手先の軸の値（右の追加肢のマッピングの型を通した u）
+            var primary = session.Primary;
+            string live = "";
+            if (active && primary != null)
+            {
+                var u = primary.Pipeline.LastDisplacement * 100f;
+                live = primary.IsInputValid
+                    ? string.Format(CultureInfo.InvariantCulture, "今の入力（手先の軸、楽な姿勢から）：左右 {0:+0.0;-0.0;0.0}　上下 {1:+0.0;-0.0;0.0}　前後 {2:+0.0;-0.0;0.0} cm", u.x, u.y, u.z)
+                    : $"右の追加肢の入力を追跡できていません：{primary.StatusMessage}";
+            }
+            ShowText(rangeLiveLabel, live);
+
+            // 測った可動域（右の追加肢の型で）と、今のゲイン
+            ShowText(rangeAxesLabel, range != null && primary != null && BodySites.OnSide(primary.Config.inputSite, left: false) == site
+                ? $"可動域（{BodySiteNames.Japanese(site)}、{range.measuredAt}）：{RangeCalibration.Describe(RangeCalibration.Axes(range, primary.Config.axisMapping, false))}"
+                : range != null ? $"可動域（{BodySiteNames.Japanese(site)}）：測り済み（{range.measuredAt}）" : "");
+            var gains = new StringBuilder();
+            foreach (var channel in session.Channels)
+            {
+                if (!channel.Active) continue;
+                if (gains.Length > 0) gains.Append('\n');
+                var axisGains = channel.Gains;
+                if (axisGains != null && axisGains.Any)
+                    gains.Append($"{channel.Label}の追加肢のゲイン：{axisGains.Describe()}（ほかの軸は共通の {channel.Config.positionGain:F2}）");
+                else
+                    gains.Append($"{channel.Label}の追加肢のゲイン：共通の {channel.Config.positionGain:F2}" +
+                                 (!session.HasTaskTargets ? "（円を置くと可動域から決めます）" : session.RangeOf(channel.Config.inputSite) == null ? "（可動域がまだ）" : ""));
+                if (channel.GainWarnings.Length > 0) gains.Append("\n　").Append(channel.GainWarnings.Replace("\n", "\n　"));
+            }
+            ShowText(rangeGainsLabel, gains.ToString());
+            bool warn = false;
+            foreach (var channel in session.Channels)
+                if (channel.Active && channel.GainWarnings.Length > 0) warn = true;
+            rangeGainsLabel.EnableInClassList("el-warn", warn);
+        }
+
         void RefreshReach()
         {
             if (reach == null || reachSection == null) return;
@@ -1453,7 +1590,10 @@ namespace ExtraLimb.UI
 
             var ring = reach.Ring;
             SetText(reachRingLabel, reach.IsPlaced
-                ? $"円：中心の高さ {ring.center.y * 100f:F0} cm　直径 {ring.radius * 200f:F0} cm"
+                ? ring.Rows > 1
+                    ? $"円：中心の高さ {ring.center.y * 100f:F0} cm　直径 手前 {ring.radius * 200f:F0} cm・奥 {ring.rowRadii[ring.Rows - 1] * 200f:F0} cm" +
+                      $"　列の間 {Vector3.Distance(ring.rowCenters[0], ring.rowCenters[ring.Rows - 1]) * 100f:F0} cm"
+                    : $"円：中心の高さ {ring.center.y * 100f:F0} cm　直径 {ring.radius * 200f:F0} cm"
                 : "円はまだありません（最初の Re-center で置かれます）");
             reachRingLabel.EnableInClassList("el-caution", !reach.IsPlaced);
 
@@ -1467,7 +1607,10 @@ namespace ExtraLimb.UI
             string live = "";
             if (reach.IsRunning)
             {
-                live = $"{(reach.Segment == 1 ? "前半" : "後半")}　到達 {reach.Hits}　点灯中：{ReachRing.PositionName(reach.LitIndex, ring.Count)}（{reach.LitSeconds:F1} 秒）";
+                live = $"{(reach.Segment == 1 ? "前半" : "後半")}　到達 {reach.Hits}" +
+                       (reach.TargetTimeoutSeconds > 0f ? $"　時間切れ {reach.TimeoutsInSegment}" : "") +
+                       $"　点灯中：{ring.Name(reach.LitIndex)}（{reach.LitSeconds:F1}" +
+                       (reach.TargetTimeoutSeconds > 0f ? $" / {reach.TargetTimeoutSeconds:F0}" : "") + " 秒）";
                 if (reach.Segment == 1 && reach.IgnoredInSegment > 0) live += $"\n本来の手で触れた回数（数えない）：{reach.IgnoredInSegment}";
                 if (reach.LastEffector != EffectorKind.None) live += $"\n直前：{EffectorKinds.Japanese(reach.LastEffector)}　{reach.LastReachSeconds:F2} 秒";
             }

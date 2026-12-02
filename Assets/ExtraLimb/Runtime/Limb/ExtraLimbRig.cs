@@ -342,5 +342,23 @@ namespace ExtraLimb.Limb
 
         /// <summary>手首を根元の座標の点へ動かす。</summary>
         public void SolveLocal(Vector3 targetLocal, float weight = 1f) => Solve(FrameToWorld(targetLocal), weight);
+
+        /// <summary>
+        /// 手首を根元の座標の点 wristLocal に置いたときの、触れる点と指先の向き（どちらも根元の座標）。
+        /// 手の向きは腕の姿勢で変わる（前腕の延長）ので、実際に腕を解いて求める。腕はその姿勢になるので、
+        /// 呼んだ後は同じフレームのうちに Solve し直すこと（可動域からゲインを決めるときに使う、2026-12-02）。
+        /// </summary>
+        public void ContactAtWrist(Vector3 wristLocal, out Vector3 contactLocal, out Vector3 directionLocal)
+        {
+            if (!initialized)
+            {
+                contactLocal = wristLocal;
+                directionLocal = Vector3.forward;
+                return;
+            }
+            SolveLocal(wristLocal);
+            contactLocal = WorldToFrame(ContactPoint);
+            directionLocal = Quaternion.Inverse(Frame.rotation) * ContactDirection;
+        }
     }
 }

@@ -33,6 +33,7 @@ namespace ExtraLimb.UI
             ("StartTrial", "課題を開始"),
             ("AbortTrial", "課題を中止"),
             ("RedoCondition", "今の条件をやり直し"),
+            ("CaptureRange", "可動域：今の姿勢を記録（測っていなければ始める）"),
             ("Rating", "口頭評価を入力（上の項目から順に）"),
             ("Recenter", "Re-center"),
             ("RecordForward", "前の向きを記録"),
@@ -180,6 +181,7 @@ namespace ExtraLimb.UI
             });
             Bind("AbortTrial", _ => runner?.Abort());
             Bind("RedoCondition", _ => runner?.Redo());
+            Bind("CaptureRange", _ => runner?.CaptureRangePose());
             BindRating();
             graspAction = map.FindAction("Grasp");
             map.Enable();

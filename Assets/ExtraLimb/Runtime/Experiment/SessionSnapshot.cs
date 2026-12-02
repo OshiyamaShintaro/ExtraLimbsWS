@@ -67,5 +67,8 @@ namespace ExtraLimb.Experiment
         /// <summary>体の前の向きを記録してあるか、と、その向き（基準の座標）。</summary>
         public bool hasForward;
         public Vector3 forward;
+
+        /// <summary>可動域から決めた軸ごとのゲイン（2026-12-02。使っていなければどの軸も calibrated が false）。</summary>
+        public AxisGains axisGains;
     }
 }

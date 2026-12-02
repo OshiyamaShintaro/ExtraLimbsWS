@@ -31,6 +31,14 @@ namespace ExtraLimb.Experiment
         [Tooltip("ターゲット（球）の半径（m）")]
         public float targetRadius = 0.03f;
 
+        [Header("奥行きの列（2026-12-02）")]
+        [Tooltip("同じ形の円を奥行き方向に並べる数。1 なら今までどおり円は1つ。2 なら手前と奥の2列（ターゲットは列ごとに targetCount 個）")]
+        [Min(1)] public int rowCount = 1;
+        [Tooltip("円の中心（forwardRatio の位置）から、一番手前と一番奥の列までの奥行き（身長に対する比）。0.05 で身長 180 cm のとき ±9 cm。列が1つなら使わない")]
+        [Min(0f)] public float rowHalfDepthRatio = 0.05f;
+        [Tooltip("一番奥の列の半径の倍率（手前の列が 1）。間の列は手前から奥へ直線で変える。列が1つなら使わない")]
+        [Range(0.1f, 2f)] public float farRadiusScale = 0.75f;
+
         [Header("触れたとする距離")]
         [Tooltip("指先の太さの半分（m）。追加肢も本来の手も、見た目の中指の先からこの距離だけ指の付け根の向きに戻った点を中心に、この半径の球が、ターゲットの球に重なったら触れたとする（球の先端が指先）。" +
                  "2026-11-13 に本来の手も、手のひら（半径 4 cm）から追加肢と同じ指先にそろえた")]
@@ -39,13 +47,19 @@ namespace ExtraLimb.Experiment
 
         /// <summary>胸の姿勢（体の向きにそろえたフレーム）と身長・肩幅（m）から、円を作る。</summary>
         public ReachRing Compute(Pose chest, float height, float shoulderWidth) =>
-            ReachRing.Create(chest, height, shoulderWidth, forwardRatio, upRatio, rightRatio, radiusRatio, targetCount);
+            ReachRing.Create(chest, height, shoulderWidth, forwardRatio, upRatio, rightRatio, radiusRatio, targetCount,
+                rowCount, rowHalfDepthRatio, farRadiusScale);
     }
 
-    /// <summary>置いたターゲットの円（ワールド座標）。</summary>
+    /// <summary>
+    /// 置いたターゲットの円（ワールド座標）。奥行き方向に複数の列（同じ形の円）を並べられる（2026-12-02）。
+    /// ターゲットは手前の列から順に、列ごとに PerRow 個（列の中は真上から参加者に見て時計回り）。
+    /// center・radius は一番手前の列のもの（列が1つなら円そのもの）。
+    /// </summary>
     [Serializable]
     public struct ReachRing
     {
+        /// <summary>一番手前の列の中心。</summary>
         public Vector3 center;
 
         /// <summary>参加者から見た右（水平）。</summary>
@@ -57,36 +71,90 @@ namespace ExtraLimb.Experiment
         /// <summary>参加者の前（水平）。円の面はこれに垂直。</summary>
         public Vector3 forward;
 
+        /// <summary>一番手前の列の半径。</summary>
         public float radius;
         public Vector3[] targets;
 
+        /// <summary>列ごとの中心（手前から）。</summary>
+        public Vector3[] rowCenters;
+
+        /// <summary>列ごとの半径（手前から）。</summary>
+        public float[] rowRadii;
+
         public int Count => targets?.Length ?? 0;
 
+        /// <summary>列の数（1 以上。作っていなければ 0）。</summary>
+        public int Rows => rowCenters?.Length ?? 0;
+
+        /// <summary>1列のターゲットの数。</summary>
+        public int PerRow => Rows > 0 ? Count / Rows : Count;
+
+        /// <summary>ターゲット k の列（0＝一番手前）。</summary>
+        public int Row(int k) => PerRow > 0 ? k / PerRow : 0;
+
+        /// <summary>ターゲット k の、列の中の番号（0 始まり。0＝真上）。</summary>
+        public int IndexInRow(int k) => PerRow > 0 ? k % PerRow : k;
+
         /// <summary>
-        /// 円を作る。前と右は胸の向きを水平にしたもの、上は鉛直。中心＝胸＋前×(身長×forwardRatio)＋上×(身長×upRatio)＋右×(肩幅×rightRatio)、
+        /// 円を作る（列は1つ）。前と右は胸の向きを水平にしたもの、上は鉛直。中心＝胸＋前×(身長×forwardRatio)＋上×(身長×upRatio)＋右×(肩幅×rightRatio)、
         /// 半径＝身長×radiusRatio。ターゲット k（0 始まり）は真上から参加者に見て時計回りに 360°/count ずつ。
         /// </summary>
-        public static ReachRing Create(Pose chest, float height, float shoulderWidth, float forwardRatio, float upRatio, float rightRatio, float radiusRatio, int count)
+        public static ReachRing Create(Pose chest, float height, float shoulderWidth, float forwardRatio, float upRatio, float rightRatio, float radiusRatio, int count) =>
+            Create(chest, height, shoulderWidth, forwardRatio, upRatio, rightRatio, radiusRatio, count, 1, 0f, 1f);
+
+        /// <summary>
+        /// 奥行き方向に rows 列の円を作る。列の中心は、1列のときの中心から前へ −身長×rowHalfDepthRatio 〜 ＋身長×rowHalfDepthRatio に等間隔
+        /// （手前から）。半径は手前の列が 身長×radiusRatio、一番奥の列がその farRadiusScale 倍で、間は直線で変える。各列に count 個のターゲット。
+        /// </summary>
+        public static ReachRing Create(Pose chest, float height, float shoulderWidth, float forwardRatio, float upRatio, float rightRatio, float radiusRatio, int count,
+            int rows, float rowHalfDepthRatio, float farRadiusScale)
         {
             var up = Vector3.up;
             var forward = Vector3.ProjectOnPlane(chest.rotation * Vector3.forward, up);
             forward = forward.sqrMagnitude > 1e-6f ? forward.normalized : Vector3.forward;
             var right = Vector3.Cross(up, forward).normalized;
+            rows = Mathf.Max(1, rows);
+            count = Mathf.Max(0, count);
+            var middle = chest.position + forward * (height * forwardRatio) + up * (height * upRatio) + right * (shoulderWidth * rightRatio);
+            float nearRadius = Mathf.Max(0f, height * radiusRatio);
+            float halfDepth = rows > 1 ? Mathf.Max(0f, height * rowHalfDepthRatio) : 0f;
             var ring = new ReachRing
             {
-                center = chest.position + forward * (height * forwardRatio) + up * (height * upRatio) + right * (shoulderWidth * rightRatio),
                 right = right,
                 up = up,
                 forward = forward,
-                radius = Mathf.Max(0f, height * radiusRatio),
-                targets = new Vector3[Mathf.Max(0, count)],
+                targets = new Vector3[count * rows],
+                rowCenters = new Vector3[rows],
+                rowRadii = new float[rows],
             };
-            for (int k = 0; k < ring.targets.Length; k++)
+            for (int r = 0; r < rows; r++)
             {
-                float angle = Mathf.PI * 0.5f - k * 2f * Mathf.PI / ring.targets.Length;
-                ring.targets[k] = ring.center + ring.radius * (Mathf.Cos(angle) * right + Mathf.Sin(angle) * up);
+                float f = rows > 1 ? (float)r / (rows - 1) : 0f;
+                ring.rowCenters[r] = middle + forward * Mathf.Lerp(-halfDepth, halfDepth, f);
+                ring.rowRadii[r] = nearRadius * Mathf.Lerp(1f, rows > 1 ? farRadiusScale : 1f, f);
+                for (int k = 0; k < count; k++)
+                {
+                    float angle = Mathf.PI * 0.5f - k * 2f * Mathf.PI / count;
+                    ring.targets[r * count + k] = ring.rowCenters[r] + ring.rowRadii[r] * (Mathf.Cos(angle) * right + Mathf.Sin(angle) * up);
+                }
             }
+            ring.center = ring.rowCenters[0];
+            ring.radius = ring.rowRadii[0];
             return ring;
+        }
+
+        /// <summary>ターゲット k の位置の名前。列が1つなら PositionName と同じ。列が2つなら「手前・上」「奥・右上」など。</summary>
+        public string Name(int k)
+        {
+            string position = PositionName(IndexInRow(k), PerRow);
+            return Rows > 1 ? $"{RowName(Row(k), Rows)}・{position}" : position;
+        }
+
+        /// <summary>列 r の名前（2列なら手前・奥、それ以外は「列1」から）。</summary>
+        public static string RowName(int r, int rows)
+        {
+            if (rows == 2 && (r == 0 || r == 1)) return r == 0 ? "手前" : "奥";
+            return $"列{r + 1}";
         }
 
         /// <summary>ターゲット k の位置の名前（上・右上・右 … 8個のとき。それ以外は番号）。</summary>

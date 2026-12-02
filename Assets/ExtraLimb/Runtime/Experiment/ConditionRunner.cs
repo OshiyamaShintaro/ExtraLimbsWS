@@ -148,6 +148,14 @@ namespace ExtraLimb.Experiment
         float trackerCheckResumeAt;
         int ringBlock = -1;
 
+        // 可動域のキャリブレーション（2026-12-02）
+        const string RangeDoneText = "記録できました";
+        const string RangeWaitText = "少しお待ちください";
+        readonly RangeCalibrationRun rangeRun = new RangeCalibrationRun();
+        // 楽な姿勢を記録するときに自分で頼んだ Re-center（その Re-center ではやり直さない）
+        bool rangeOwnRecenterPending;
+        string rangeError = "";
+
         readonly TrialTimeline timeline = new TrialTimeline();
         readonly List<TrialCue> cueBuffer = new List<TrialCue>();
         readonly ConditionRating rating = new ConditionRating();
@@ -371,7 +379,10 @@ namespace ExtraLimb.Experiment
 
         void OnSessionEvent(SessionEvent e)
         {
+            if (e.type == SessionEventTypes.Recenter) OnRecenterDuringRange(e);
             if (e.type != SessionEventTypes.RecenterRequest) return;
+            // 可動域の楽な姿勢の記録で頼んだ Re-center は、実験者の Re-center に数えない
+            if (rangeOwnRecenterPending) return;
             recenterRequests++;
             // 開始の前の待ちの間に実験者が Re-center したら、今の姿勢のまま始める
             if (phase == TrialPhase.Settle && e.origin != ChangeOrigins.TrialStart && e.origin != ChangeOrigins.System) settledByHand = true;
@@ -533,6 +544,7 @@ namespace ExtraLimb.Experiment
             }
             ringBlock = -1;
             if (trackerCheck.IsActive) CancelTrackerCheck();
+            if (rangeRun.IsActive) CancelRangeCalibration();
             plan = newPlan;
             statuses = new ConditionStatus[plan.Count];
             attempts = new int[plan.Count];
@@ -556,7 +568,8 @@ namespace ExtraLimb.Experiment
             Report(SessionEventTypes.Sequence, "session", participantId, "", order,
                 $"提示順を作りました：{participantId}、ブロックの順 {order}、全{plan.Count}条件、型 {DesignText()}");
             recorder?.SaveJson(SequenceFileName, JsonUtility.ToJson(plan, true));
-            Say("");
+            // その参加者の可動域を読み込む（前の参加者の可動域は使わない）
+            Say(LoadRanges(participantId));
             Debug.Log($"[ExtraLimb] 提示順：{participantId}、ブロックの順 {order}、全{plan.Count}条件");
             return true;
         }
@@ -594,6 +607,8 @@ namespace ExtraLimb.Experiment
             }
             currentIndex = index;
             var spec = plan.conditions[index];
+            // ほかの部位の可動域を測っている途中なら、やめる（入力の部位が変わる）
+            if (rangeRun.IsActive && BodySites.OnSide(spec.inputSite, left: false) != rangeRun.Site) CancelRangeCalibration();
             ApplySpec(spec);
             rating.Clear();
             ResetTimes();
@@ -763,6 +778,7 @@ namespace ExtraLimb.Experiment
         {
             if (IsRunning) return Fail("課題の途中です。中止（Esc）してから");
             if (phase == TrialPhase.Rating) return Fail("口頭評価を入れてから");
+            if (rangeRun.IsActive) return Fail("可動域のキャリブレーションの途中です（やめてから）");
             var sites = RightFirst(IsExperimentMode && plan != null ? RequiredTrackerSites : DemoCheckSites());
             if (sites.Count == 0) return Fail("確かめる部位がありません");
             trackerCheck.Begin(sites);
@@ -946,6 +962,241 @@ namespace ExtraLimb.Experiment
             return string.Join("　", parts);
         }
 
+        // ---- 可動域のキャリブレーション（2026-12-02） ----
+
+        /// <summary>可動域のキャリブレーションの進行。</summary>
+        public RangeCalibrationRun RangeRun => rangeRun;
+
+        /// <summary>最後に測り終えたときに検証で断った理由（なければ空。「1つ戻る」で測り直す）。</summary>
+        public string RangeError => rangeError;
+
+        /// <summary>
+        /// 可動域を測る部位（右の部位）。測っている間はその部位。実験モードで提示順があれば次に行う条件の入力部位、
+        /// なければ右の追加肢の入力部位。
+        /// </summary>
+        public BodySite RangeSite
+        {
+            get
+            {
+                if (rangeRun.IsActive) return rangeRun.Site;
+                if (IsExperimentMode && plan != null)
+                {
+                    int upcoming = UpcomingIndex;
+                    return upcoming >= 0 ? BodySites.OnSide(plan.conditions[upcoming].inputSite, left: false) : BodySite.Unknown;
+                }
+                var primary = session != null ? session.Primary : null;
+                return primary != null ? BodySites.OnSide(primary.Config.inputSite, left: false) : BodySite.Unknown;
+            }
+        }
+
+        /// <summary>
+        /// 可動域のキャリブレーションが要るか：実験モードで、このシーンで可動域を使い、次に行う条件の入力部位が測る部位で、
+        /// この参加者でまだ測っていない（ブロックの始め）。課題の途中・評価の入力中・測っている途中は false。
+        /// </summary>
+        public bool NeedsRangeCalibration
+        {
+            get
+            {
+                if (!IsExperimentMode || plan == null || session == null || !session.UseRangeCalibration) return false;
+                if (IsRunning || phase == TrialPhase.Rating || rangeRun.IsActive) return false;
+                var site = RangeSite;
+                return RangeRecipes.Has(site) && session.RangeOf(site) == null;
+            }
+        }
+
+        /// <summary>HMD に出す姿勢の案内。楽な姿勢では、課題の始めも同じ姿勢で止まることを添える。</summary>
+        public static string RangePrompt(RangePose pose)
+        {
+            if (pose == null) return "";
+            return pose.neutral ? $"{pose.prompt}\n（課題の始めも、この姿勢で止まります）" : pose.prompt;
+        }
+
+        /// <summary>
+        /// 可動域のキャリブレーションを始める（RangeSite の部位）。姿勢を1つずつ HMD で案内し、参加者がその姿勢をとったら
+        /// 実験者が記録する（B かパネルのボタン：CaptureRangePose）。測っている間も、追加肢は今のゲインのまま動く。
+        /// </summary>
+        public bool StartRangeCalibration()
+        {
+            if (session == null) return Fail("LimbSession がシーンにありません");
+            if (IsRunning) return Fail("課題の途中です。中止（Esc）してから");
+            if (phase == TrialPhase.Rating) return Fail("口頭評価を入れてから");
+            if (trackerCheck.IsActive) return Fail("トラッカーの確認の途中です");
+            var site = RangeSite;
+            if (site == BodySite.Unknown) return Fail("測る部位がありません（条件を読み込むか、入力の部位を選んでください）");
+            string name = BodySiteNames.Japanese(site);
+            if (!RangeRecipes.Has(site)) return Fail($"{name}は可動域を測りません（今のゲインのまま）");
+            if (!PrimaryUses(site)) return Fail($"右の追加肢の入力を{name}にしてから始めてください（実験モードでは条件を読み込む：PgDn）");
+            rangeRun.Begin(site);
+            rangeError = "";
+            rangeOwnRecenterPending = false;
+            Report(SessionEventTypes.RangeCalibration, "session", "start", "", site.ToString(), $"可動域のキャリブレーションを始めました：{name}");
+            ShowRangePrompt();
+            Say("");
+            return true;
+        }
+
+        /// <summary>
+        /// 今の姿勢を記録して次の姿勢へ進む（B）。楽な姿勢（1つ目）では、記録の前に Re-center する（ここが変位 0）。
+        /// すべて記録したら検証し、使えればその部位の可動域にして保存する。測っていなければ始める。
+        /// </summary>
+        public bool CaptureRangePose()
+        {
+            if (!rangeRun.IsActive) return StartRangeCalibration();
+            var pose = rangeRun.Current;
+            if (pose == null) return FinishRangeCalibration();
+            var channel = session != null ? session.Primary : null;
+            string name = BodySiteNames.Japanese(rangeRun.Site);
+            if (channel == null || !PrimaryUses(rangeRun.Site)) return Fail($"右の追加肢の入力が{name}ではありません。やめてから始め直してください");
+            if (!channel.IsInputValid) return Fail($"右の追加肢の入力を追跡できていません：{channel.StatusMessage}");
+            InputChannels values;
+            if (pose.neutral)
+            {
+                rangeOwnRecenterPending = true;
+                session.RequestRecenter();
+                values = InputChannels.Zero;
+            }
+            else
+            {
+                if (rangeOwnRecenterPending || !channel.Pipeline.IsRecentered) return Fail("Re-center がまだ済んでいません。もう一度押してください");
+                values = channel.Pipeline.LastChannels;
+            }
+            rangeRun.Capture(values);
+            string valueText = ChannelsText(values);
+            Report(SessionEventTypes.RangeCalibration, "session", "pose", pose.id, valueText,
+                pose.neutral ? $"可動域：「{pose.name}」で Re-center しました" : $"可動域：「{pose.name}」を記録しました（{valueText}）");
+            if (rangeRun.IsComplete) return FinishRangeCalibration();
+            ShowRangePrompt();
+            Say("");
+            return true;
+        }
+
+        /// <summary>1つ前の姿勢に戻り、そこから記録し直す。</summary>
+        public bool BackRangePose()
+        {
+            if (!rangeRun.IsActive) return Fail("可動域のキャリブレーションをしていません");
+            if (!rangeRun.Back()) return Fail("最初の姿勢です");
+            rangeError = "";
+            var pose = rangeRun.Current;
+            Report(SessionEventTypes.RangeCalibration, "session", "back", "", pose.id, $"可動域：「{pose.name}」から記録し直します");
+            ShowRangePrompt();
+            Say("");
+            return true;
+        }
+
+        /// <summary>可動域のキャリブレーションをやめる（前に測った可動域があれば、そのまま使う）。</summary>
+        public void CancelRangeCalibration()
+        {
+            if (!rangeRun.IsActive) return;
+            var site = rangeRun.Site;
+            rangeRun.Cancel();
+            rangeError = "";
+            rangeOwnRecenterPending = false;
+            notice?.Clear();
+            Report(SessionEventTypes.RangeCalibration, "session", "cancel", "", site.ToString(), "可動域のキャリブレーションをやめました");
+            Say(session != null && session.RangeOf(site) != null
+                ? "可動域のキャリブレーションをやめました（前に測った可動域をそのまま使います）"
+                : "可動域のキャリブレーションをやめました");
+        }
+
+        bool FinishRangeCalibration()
+        {
+            var channel = session != null ? session.Primary : null;
+            var range = rangeRun.Build(DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture));
+            if (range == null || channel == null) return Fail("可動域をまだ測り終えていません");
+            var mapping = channel.Config.axisMapping;
+            if (!RangeCalibration.Validate(range, mapping, RangeCalibration.DefaultMinRangeMeters, out string error))
+            {
+                rangeError = error;
+                notice?.Show(RangeWaitText, 600f);
+                Report(SessionEventTypes.RangeCalibration, "session", "failed", range.site.ToString(), error.Replace("\n", " / "),
+                    $"可動域を使えません：{error.Replace("\n", "、")}");
+                return Fail($"可動域を使えません。「1つ戻る」で測り直してください：\n{error}");
+            }
+            rangeRun.Finish();
+            rangeError = "";
+            session.SetRange(range);
+            string text = RangeCalibration.Describe(RangeCalibration.Axes(range, mapping, false));
+            string name = BodySiteNames.Japanese(range.site);
+            string saveError = SaveRanges();
+            notice?.Show(RangeDoneText, 2f);
+            Report(SessionEventTypes.RangeCalibration, "session", "done", range.site.ToString(), text, $"可動域を測りました（{name}）：{text}");
+            Say(saveError);
+            return true;
+        }
+
+        // 右の追加肢の入力がその部位（右の部位）か
+        bool PrimaryUses(BodySite site)
+        {
+            var channel = session != null ? session.Primary : null;
+            return channel != null && BodySites.OnSide(channel.Config.inputSite, left: false) == site;
+        }
+
+        void ShowRangePrompt()
+        {
+            ResolveNotice();
+            if (rangeRun.Current != null) notice?.Show(RangePrompt(rangeRun.Current), 600f);
+        }
+
+        // 測っている途中に、楽な姿勢の記録とは別に右の追加肢が Re-center したら（Space、入力の切り替えなど）、変位の 0 が変わるので
+        // 楽な姿勢から測り直す
+        void OnRecenterDuringRange(SessionEvent e)
+        {
+            var primary = session != null ? session.Primary : null;
+            if (primary == null || e.subject != primary.Subject) return;
+            if (rangeOwnRecenterPending)
+            {
+                rangeOwnRecenterPending = false;
+                return;
+            }
+            if (!rangeRun.IsActive || rangeRun.Index == 0) return;
+            rangeRun.Begin(rangeRun.Site);
+            rangeError = "";
+            Report(SessionEventTypes.RangeCalibration, "session", "restart", "", rangeRun.Site.ToString(), "可動域：Re-center したので、楽な姿勢から測り直します");
+            ShowRangePrompt();
+            Say("Re-center したので、可動域は楽な姿勢から測り直します");
+        }
+
+        // 測った可動域を参加者IDのファイルと記録のフォルダに保存する。保存できなければその理由
+        string SaveRanges()
+        {
+            if (session == null) return "";
+            string id = plan != null ? plan.participantId : "";
+            RangeCalibrationStore.Save(id, session.Ranges, out string error);
+            recorder?.SaveJson(RangeCalibrationStore.RecordingFileName, RangeCalibrationStore.ToJson(id, session.Ranges));
+            if (error.Length > 0) Debug.LogWarning($"[ExtraLimb] {error}", this);
+            return error;
+        }
+
+        // 参加者の可動域を読み込む（前の参加者の可動域は消す）。読めなければその理由
+        string LoadRanges(string participantId)
+        {
+            if (session == null) return "";
+            session.ClearRanges();
+            var ranges = RangeCalibrationStore.Load(participantId, out string error);
+            if (error.Length > 0) Debug.LogWarning($"[ExtraLimb] {error}", this);
+            if (ranges.Count == 0) return error;
+            var sites = new List<string>();
+            var names = new List<string>();
+            foreach (var range in ranges)
+            {
+                session.SetRange(range);
+                sites.Add(range.site.ToString());
+                names.Add(BodySiteNames.Japanese(range.site));
+            }
+            Report(SessionEventTypes.RangeCalibration, "session", "loaded", "", string.Join(" ", sites),
+                $"保存してあった可動域を読み込みました：{string.Join("・", names)}");
+            recorder?.SaveJson(RangeCalibrationStore.RecordingFileName, RangeCalibrationStore.ToJson(participantId, session.Ranges));
+            return error;
+        }
+
+        // 記録用：並進（cm）と回転ベクトル（度）
+        static string ChannelsText(InputChannels values)
+        {
+            var t = values.translation * 100f;
+            var r = values.rotation * Mathf.Rad2Deg;
+            return string.Format(CultureInfo.InvariantCulture, "t=({0:F1},{1:F1},{2:F1})cm r=({3:F1},{4:F1},{5:F1})deg", t.x, t.y, t.z, r.x, r.y, r.z);
+        }
+
         /// <summary>次の条件を読み込む（PageDown）。</summary>
         public bool Next()
         {
@@ -993,6 +1244,7 @@ namespace ExtraLimb.Experiment
             if (IsRunning) return Fail("課題の途中です");
             if (phase == TrialPhase.Rating) return Fail("口頭評価を入れてから");
             if (trackerCheck.IsActive) return Fail("トラッカーの確認の途中です");
+            if (rangeRun.IsActive) return Fail("可動域のキャリブレーションの途中です");
             var problems = new List<string>();
             AddTrackingProblems(problems);
             if (problems.Count > 0) return Fail(string.Join("\n", problems));
@@ -1026,6 +1278,9 @@ namespace ExtraLimb.Experiment
                 foreach (var site in TrackerSitesForBlock(Current.block))
                     if (!IsTrackerSiteDone(site)) missing.Add(BodySiteNames.Japanese(site));
                 if (missing.Count > 0) problems.Add($"トラッカーの確認がまだです（{string.Join("・", missing)}）");
+                if (rangeRun.IsActive) problems.Add("可動域のキャリブレーションの途中です");
+                else if (session != null && session.UseRangeCalibration && RangeRecipes.Has(Current.inputSite) && session.RangeOf(Current.inputSite) == null)
+                    problems.Add($"可動域のキャリブレーションがまだです（{BodySiteNames.Japanese(BodySites.OnSide(Current.inputSite, left: false))}）");
                 AddTrackingProblems(problems);
             }
             reason = string.Join("\n", problems);
@@ -1148,6 +1403,11 @@ namespace ExtraLimb.Experiment
         /// <summary>課題を中止する（Esc）。同じ条件の始め（準備）に戻る。評価の入力中なら評価を捨てる。開始の前の待ちならやめるだけ。</summary>
         public bool Abort()
         {
+            if (rangeRun.IsActive && !IsRunning)
+            {
+                CancelRangeCalibration();
+                return true;
+            }
             if (phase == TrialPhase.Settle)
             {
                 notice?.Clear();

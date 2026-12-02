@@ -76,6 +76,15 @@ namespace ExtraLimb.Experiment
         [Tooltip("手首のIKターゲットの目印（右は水色、左は桃色の球）を出すか")]
         [SerializeField] bool showTargetMarker = true;
 
+        [Header("可動域のキャリブレーション（2026-12-02）")]
+        [Tooltip("参加者ごとに入力の部位の可動域を測り、可動域の reachFraction 倍で指先が一番外のターゲットに届くように、軸ごと・向きごとのゲインを決める。" +
+                 "オフなら今までどおり共通の位置ゲイン")]
+        [SerializeField] bool useRangeCalibration;
+        [Tooltip("可動域のこの割合まで動かしたとき、指先（触れる球の中心）が一番外のターゲットの中心に届くようにする")]
+        [SerializeField, Range(0.1f, 1f)] float reachFraction = RangeGains.DefaultReachFraction;
+        [Tooltip("楽な姿勢が可動域の端になる軸（足首・膝の上下と前後）で、休めの手先をターゲットの範囲の端より外に出す量（範囲の幅に対する比）")]
+        [SerializeField, Range(0f, 0.5f)] float restOutsideMargin = RangeGains.DefaultRestOutsideMargin;
+
         static readonly Color[] MarkerColors = { new Color(0.3f, 0.9f, 1f), new Color(1f, 0.45f, 0.85f) };
 
         TrackerRegistry registry;
@@ -90,6 +99,12 @@ namespace ExtraLimb.Experiment
         bool tickedAfterBody;
         int lastTickFrame = -1;
         string bodyMessage = "";
+
+        // 可動域（右の部位ごと）と、ゲインを決めるときのターゲットの位置（ワールド）
+        readonly Dictionary<BodySite, SiteRange> ranges = new Dictionary<BodySite, SiteRange>();
+        Vector3[] taskTargets;
+        // 触れたかを決める指先の球の半径（球の中心は見た目の指先から指の付け根の向きへこれだけ戻った点）
+        float taskContactRadius;
 
         // 今の変更がどこから来たか（ホットキーとパネルの処理の間だけ書き換える）
         string origin = ChangeOrigins.Api;
@@ -158,6 +173,131 @@ namespace ExtraLimb.Experiment
         }
 
         internal float MinForwardGestureMeters => minForwardGestureCm * 0.01f;
+
+        // ---- 可動域とゲイン（2026-12-02） ----
+
+        /// <summary>可動域から軸ごとのゲインを決めるか（シーンごとの設定）。</summary>
+        public bool UseRangeCalibration
+        {
+            get => useRangeCalibration;
+            set
+            {
+                if (useRangeCalibration == value) return;
+                useRangeCalibration = value;
+                InvalidateGains();
+            }
+        }
+
+        /// <summary>可動域のこの割合で、指先が一番外のターゲットに届くようにする。</summary>
+        public float ReachFraction
+        {
+            get => reachFraction;
+            set
+            {
+                reachFraction = Mathf.Clamp(value, 0.1f, 1f);
+                InvalidateGains();
+            }
+        }
+
+        /// <summary>片側の軸で、休めの手先をターゲットの範囲の端より外に出す量（範囲の幅に対する比）。</summary>
+        public float RestOutsideMargin
+        {
+            get => restOutsideMargin;
+            set
+            {
+                restOutsideMargin = Mathf.Clamp(value, 0f, 0.5f);
+                InvalidateGains();
+            }
+        }
+
+        /// <summary>測ってある可動域（右の部位ごと）。</summary>
+        public IEnumerable<SiteRange> Ranges => ranges.Values;
+
+        /// <summary>部位の可動域（左の部位なら右で測ったもの）。なければ null。</summary>
+        public SiteRange RangeOf(BodySite site)
+        {
+            ranges.TryGetValue(BodySites.OnSide(site, left: false), out var range);
+            return range;
+        }
+
+        /// <summary>可動域を入れる（同じ部位は置き換える）。ゲインは次の計算で決め直す。</summary>
+        public void SetRange(SiteRange range)
+        {
+            if (range == null) return;
+            ranges[BodySites.OnSide(range.site, left: false)] = range;
+            InvalidateGains();
+        }
+
+        /// <summary>測った可動域をすべて消す（参加者が変わったとき）。</summary>
+        public void ClearRanges()
+        {
+            if (ranges.Count == 0) return;
+            ranges.Clear();
+            InvalidateGains();
+        }
+
+        /// <summary>
+        /// ゲインを決めるときのターゲットの位置（ワールド）。リーチング課題が円を置いたときに入れる。null なら共通のゲイン。
+        /// contactRadius は触れたかを決める指先の球の半径（ReachTask.FingertipProbeCenter と同じ球で、その中心をターゲットの中心に合わせる）。
+        /// </summary>
+        public void SetTaskTargets(IReadOnlyList<Vector3> worldTargets, float contactRadius = 0f)
+        {
+            if (worldTargets == null || worldTargets.Count == 0)
+            {
+                taskTargets = null;
+            }
+            else
+            {
+                taskTargets = new Vector3[worldTargets.Count];
+                for (int i = 0; i < taskTargets.Length; i++) taskTargets[i] = worldTargets[i];
+            }
+            taskContactRadius = Mathf.Max(0f, contactRadius);
+            InvalidateGains();
+        }
+
+        /// <summary>ゲインを決めるターゲットがあるか。</summary>
+        public bool HasTaskTargets => taskTargets != null;
+
+        void InvalidateGains()
+        {
+            foreach (var channel in channels) channel.InvalidateGains();
+        }
+
+        /// <summary>
+        /// その追加肢の軸ごとのゲイン（可動域のキャリブレーションを使わない、可動域・ターゲットがない、測らない部位なら null）。
+        /// 可動域は、その追加肢のマッピングの型で手先の軸の値にする（左の追加肢は右で測った値を鏡に写す）。
+        /// ターゲットは、今の追加肢の根元の座標で「指先の球の中心がターゲットの中心に来る手首の位置」に直す（制御則が動かすのは手首なので）。
+        /// そのために腕を解くので、呼んだ後は同じフレームのうちに腕を解き直す（LimbChannel.Tick がこの後で解く）。
+        /// </summary>
+        internal AxisGains ComputeGains(LimbChannel channel, List<string> warnings)
+        {
+            if (!useRangeCalibration || taskTargets == null || channel?.Limb == null || !channel.Limb.IsReady) return null;
+            var site = channel.Config.inputSite;
+            var range = RangeOf(site);
+            if (range == null || !RangeRecipes.Has(site)) return null;
+            var axes = RangeCalibration.Axes(range, channel.Config.axisMapping, BodySites.IsLeft(site));
+            var goals = WristGoals(channel);
+            var gains = RangeGains.Compute(axes, channel.Pipeline.BasePosition, goals, reachFraction, restOutsideMargin, warnings);
+            return gains.Any ? gains : null;
+        }
+
+        /// <summary>ターゲットごとに、指先の球の中心がターゲットの中心に来る手首の位置（根元の座標。手首は届く範囲に収める）。</summary>
+        internal Vector3[] WristGoals(LimbChannel channel)
+        {
+            if (taskTargets == null || channel?.Limb == null) return null;
+            var limb = channel.Limb;
+            var workspace = channel.Pipeline.Workspace;
+            Func<Vector3, Vector3> clamp = workspace != null ? workspace.Clamp : (Func<Vector3, Vector3>)null;
+            Vector3 ContactCenter(Vector3 wrist)
+            {
+                limb.ContactAtWrist(wrist, out var contact, out var direction);
+                return ReachTask.FingertipProbeCenter(contact, direction, taskContactRadius);
+            }
+            var goals = new Vector3[taskTargets.Length];
+            for (int i = 0; i < goals.Length; i++)
+                goals[i] = RangeGains.WristGoalFor(limb.WorldToFrame(taskTargets[i]), ContactCenter, clamp);
+            return goals;
+        }
 
         /// <summary>
         /// 前の向きを左右のトラッカーから求める組の優先順（右の部位で書く。左はその鏡）。肩は胴の向きそのもの。膝は座ると太ももが前を向く。
@@ -846,6 +986,7 @@ namespace ExtraLimb.Experiment
                     neutralRotation = neutral.rotation,
                     hasForward = pipeline.BodyFrame.HasForward,
                     forward = pipeline.BodyFrame.HasForward ? pipeline.BodyFrame.Forward : Vector3.zero,
+                    axisGains = pipeline.AxisGains,
                 };
             }
             return snapshot;

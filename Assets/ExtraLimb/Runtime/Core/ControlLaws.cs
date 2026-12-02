@@ -29,12 +29,16 @@ namespace ExtraLimb.Core
         /// <summary>ハイブリッド制御の切替半径 r（m）。</summary>
         public readonly float hybridRadius;
 
-        public ControlParams(float positionGain, float velocityGain, float deadzone, float hybridRadius)
+        /// <summary>軸ごと・向きごとの位置ゲイン（可動域のキャリブレーション、2026-12-02）。null なら位置ゲイン G_p だけを使う。位置制御だけが使う。</summary>
+        public readonly AxisGains axisGains;
+
+        public ControlParams(float positionGain, float velocityGain, float deadzone, float hybridRadius, AxisGains axisGains = null)
         {
             this.positionGain = positionGain;
             this.velocityGain = velocityGain;
             this.deadzone = deadzone;
             this.hybridRadius = hybridRadius;
+            this.axisGains = axisGains;
         }
 
         /// <summary>設定から作る（センチメートルをメートルに直す）。</summary>
@@ -42,6 +46,9 @@ namespace ExtraLimb.Core
         {
             return new ControlParams(config.positionGain, config.velocityGain, config.DeadzoneMeters, config.HybridRadiusMeters);
         }
+
+        /// <summary>軸ごとの位置ゲインを付けたもの。</summary>
+        public ControlParams WithAxisGains(AxisGains gains) => new ControlParams(positionGain, velocityGain, deadzone, hybridRadius, gains);
     }
 
     /// <summary>
@@ -94,14 +101,20 @@ namespace ExtraLimb.Core
         }
     }
 
-    /// <summary>位置制御（0次）：p_t = p_b + G_p u。</summary>
+    /// <summary>
+    /// 位置制御（0次）：p_t = p_b + G_p u。
+    /// 軸ごとの位置ゲイン（AxisGains）があれば、測った軸は p_b + ずれ + G_axis(向き) u_axis、ほかの軸は G_p u_axis（2026-12-02）。
+    /// </summary>
     public sealed class PositionControlLaw : ControlLawBase
     {
         public override ControlModeKind Mode => ControlModeKind.Position;
 
         public override Vector3 Step(in ControlInput input, in ControlParams parameters, float dt)
         {
-            Target = Limit(BasePosition + parameters.positionGain * input.displacement);
+            var gains = parameters.axisGains;
+            Target = Limit(gains != null && gains.Any
+                ? gains.Apply(BasePosition, input.displacement, parameters.positionGain)
+                : BasePosition + parameters.positionGain * input.displacement);
             return Target;
         }
     }

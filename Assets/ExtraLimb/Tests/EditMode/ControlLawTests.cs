@@ -73,6 +73,38 @@ namespace ExtraLimb.Tests.EditMode
             TestMath.AreClose(Base + 2f * u, Run(law, u, 1));
         }
 
+        // ---- 軸ごとのゲイン（2026-12-02、可動域のキャリブレーション） ----
+
+        [Test]
+        public void Position_NullAxisGains_SameAsCommonGain()
+        {
+            var law = Create<PositionControlLaw>();
+            var u = new Vector3(0.05f, -0.02f, 0.1f);
+
+            var target = law.Step(new ControlInput(u), Params.WithAxisGains(null), Dt);
+
+            TestMath.AreClose(Base + 2f * u, target);
+        }
+
+        [Test]
+        public void Position_AxisGains_PerAxisAndDirectionWithRestOffset()
+        {
+            var gains = new AxisGains
+            {
+                calibrated = new[] { true, true, false },
+                gainPositive = new Vector3(3f, 4f, 9f),
+                gainNegative = new Vector3(1f, 5f, 9f),
+                restOffset = new Vector3(0f, -0.1f, 0.5f),
+            };
+            var law = Create<PositionControlLaw>();
+            var u = new Vector3(-0.02f, 0.03f, 0.04f);
+
+            var target = law.Step(new ControlInput(u), Params.WithAxisGains(gains), Dt);
+
+            // x は負なので −側 1、y は正なので＋側 4 と休めのずれ −0.1、z は測っていないので共通の 2（ずれも使わない）
+            TestMath.AreClose(Base + new Vector3(-0.02f, -0.1f + 0.12f, 0.08f), target);
+        }
+
         // ---- 速度制御 ----
 
         [Test]

@@ -161,6 +161,15 @@ namespace ExtraLimb.Experiment
         /// <summary>課題の開始で、参加者が止まるのを待つ（key＝start／still（止まった）／manual（実験者が Re-center した）。2026-11-15）。</summary>
         public const string Settle = "settle";
 
+        /// <summary>
+        /// 可動域のキャリブレーション（2026-12-02）。key＝start（new＝部位）／pose（old＝姿勢のID、new＝記録した値）／back／cancel／done（new＝可動域）／
+        /// failed（new＝理由）／loaded（new＝読み込んだ部位）。
+        /// </summary>
+        public const string RangeCalibration = "range_calibration";
+
+        /// <summary>可動域から決めた軸ごとのゲイン（subject＝right/left、key＝gains、new＝ゲインと休めの位置のずれ、警告。2026-12-02）。</summary>
+        public const string RangeGains = "range_gains";
+
         public const string LogStart = "log_start";
         public const string LogStop = "log_stop";
     }

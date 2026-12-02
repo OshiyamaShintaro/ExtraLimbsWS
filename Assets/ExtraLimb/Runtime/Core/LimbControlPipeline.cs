@@ -40,6 +40,12 @@ namespace ExtraLimb.Core
         /// <summary>基準位置 p_b（Attach Pointの既定の手先位置）。ハイブリッド制御では Law.BasePosition が動く。</summary>
         public Vector3 BasePosition { get; private set; }
 
+        /// <summary>
+        /// 軸ごと・向きごとの位置ゲイン（可動域のキャリブレーションから求めたもの、2026-12-02）。null なら設定の位置ゲインだけを使う。
+        /// 位置制御だけに効く。次の Step から効く。
+        /// </summary>
+        public AxisGains AxisGains { get; set; }
+
         /// <summary>Re-centerが済んでいるか。</summary>
         public bool IsRecentered => Calibrator.IsCalibrated;
 
@@ -139,7 +145,7 @@ namespace ExtraLimb.Core
             var filtered = dt > 0f ? Filter.Filter(LastDelta, dt) : LastDelta;
             LastChannels = ToChannels(filtered);
             LastDisplacement = Config.axisMapping.Apply(LastChannels);
-            return Law.Step(new ControlInput(LastDisplacement), ControlParams.From(Config), dt);
+            return Law.Step(new ControlInput(LastDisplacement), ControlParams.From(Config).WithAxisGains(AxisGains), dt);
         }
     }
 }

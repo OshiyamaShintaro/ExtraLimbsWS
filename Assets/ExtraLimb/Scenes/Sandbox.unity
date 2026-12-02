@@ -640,7 +640,12 @@ MonoBehaviour:
   movingThresholdCmPerSecond: 15
   recentMotionSeconds: 4
   minForwardGestureCm: 5
+  autoForwardFromSides: 1
+  minSideSeparationCm: 15
   showTargetMarker: 1
+  useRangeCalibration: 0
+  reachFraction: 0.9
+  restOutsideMargin: 0.05
 --- !u!4 &918290515
 Transform:
   m_ObjectHideFlags: 0
@@ -721,6 +726,8 @@ MonoBehaviour:
     segmentSeconds: 60
     interludeMessageSeconds: 3
   restartRecordingWithParticipant: 1
+  startMode: 0
+  designFileName: experiment_design.json
   conditionChangedText: "\u6761\u4EF6\u304C\u5909\u308F\u308A\u307E\u3059"
   segment1Text: "\u8FFD\u52A0\u80A2\u3060\u3051\u3067\u89E6\u308C\u307E\u3059"
   segment2Text: "\u6B21\u306F\u4E21\u624B\u3082\u4F7F\u3048\u307E\u3059"
@@ -749,9 +756,11 @@ MonoBehaviour:
   showIdleTargets: 1
   hidePracticeBoardWhenPlaced: 1
   hitFlashSeconds: 0.25
+  targetTimeoutSeconds: 0
   idleColor: {r: 0.42, g: 0.45, b: 0.5, a: 1}
   litColor: {r: 1, g: 0.82, b: 0.12, a: 1}
   hitColor: {r: 0.3, g: 1, b: 0.45, a: 1}
+  showProbes: 1
 --- !u!1 &1144175807
 GameObject:
   m_ObjectHideFlags: 0
