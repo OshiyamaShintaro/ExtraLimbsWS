@@ -643,7 +643,7 @@ MonoBehaviour:
   autoForwardFromSides: 1
   minSideSeparationCm: 15
   showTargetMarker: 1
-  useRangeCalibration: 0
+  useRangeCalibration: 1
   reachFraction: 0.9
   restOutsideMargin: 0.05
 --- !u!4 &918290515
@@ -748,7 +748,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 9267e0beb58645841a68da07de477114, type: 3}
   m_Name: 
   m_EditorClassIdentifier: ExtraLimb.Experiment::ExtraLimb.Experiment.ReachTask
-  layout: {fileID: 11400000, guid: 20876243aba71de48bda4609393337e8, type: 2}
+  layout: {fileID: 11400000, guid: 94029d6d22cf5974cb764c0aed979fa3, type: 2}
   session: {fileID: 0}
   runner: {fileID: 0}
   recorder: {fileID: 0}
@@ -756,7 +756,7 @@ MonoBehaviour:
   showIdleTargets: 1
   hidePracticeBoardWhenPlaced: 1
   hitFlashSeconds: 0.25
-  targetTimeoutSeconds: 0
+  targetTimeoutSeconds: 10
   idleColor: {r: 0.42, g: 0.45, b: 0.5, a: 1}
   litColor: {r: 1, g: 0.82, b: 0.12, a: 1}
   hitColor: {r: 0.3, g: 1, b: 0.45, a: 1}
