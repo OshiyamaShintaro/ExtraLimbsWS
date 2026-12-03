@@ -13,9 +13,14 @@ namespace ExtraLimb.Experiment
     /// <item>前半（追加肢だけ）：ターゲットは追加肢の指先にだけ反応する。本来の手で触れても数えない（回数は記録する）。</item>
     /// <item>後半（本来の腕も使う）：追加肢と本来の両手のどれで触れても数え、どれで触れたかを記録する。</item>
     /// <item>点灯する順は、参加者ID・条件・何回目か・区間から決まる乱数（StableRandom）。同じ位置は続けない。</item>
-    /// <item>円は、最初に実験者が Re-center したとき（Space・パネル）に、そのときの胸の位置と向き・身長・肩幅から置く。
-    /// 生やす位置や入力部位を変えても動かさない。休憩で座り直したら、パネルの「円を置き直す」で置き直す。身長・肩幅を変えたときも置き直す。</item>
+    /// <item>円は、実験者が Re-center したとき（Space・A ボタン・パネル）に、そのときの目（HMD）の位置と向き・身長・肩幅から置く
+    /// （2026-12-03 に基準を胸から目に変えた。アバターの姿勢で円が動かないように）（2026-12-03 から、
+    /// 最初の1回だけでなく Re-center のたびに置き直す。課題の途中と、課題の開始の自動の Re-center では置き直さない）。
+    /// 生やす位置や入力部位を変えても動かさない。パネルの「円を置き直す」、ブロックの最初の開始、身長・肩幅を変えたときも置き直す。</item>
     /// <item>記録：ターゲット1個に1行を reach.csv に書く（触れた・時間切れ・中止）。円の位置は events.csv の reach_ring（置いたときと、記録を始め直したとき）。</item>
+    /// <item>奥行きの列（2026-12-02）：TaskLayout.rowCount が 2 なら、手前と奥の2列（列ごとに同じ数）から点灯する。reach.csv の row が列（1＝手前）、position は列の中の番号。</item>
+    /// <item>ターゲットの時間切れ（2026-12-02）：点灯から targetTimeoutSeconds 秒たっても触れなければ、result＝target_timeout を書いて次を点灯する（0 なら使わない）。
+    /// 区間の終わりに点いたまま残ったターゲットは今までどおり timeout。</item>
     /// </list>
     /// ConditionRunner が IConditionTask として前半・後半の始めと終わりを知らせる（練習でも同じ）。
     /// </summary>
@@ -24,13 +29,19 @@ namespace ExtraLimb.Experiment
     {
         public const string ReachFileName = "reach.csv";
 
-        /// <summary>reach.csv の列。position は 1 始まり（1＝上、参加者から見て時計回り）。時刻は events.csv の time と同じ。</summary>
+        /// <summary>
+        /// reach.csv の列。position は列の中の番号で 1 始まり（1＝上、参加者から見て時計回り）。row は奥行きの列（1＝手前。列が1つなら常に 1）。
+        /// 時刻は events.csv の time と同じ。result は hit・target_timeout（点灯から時間切れで次へ）・timeout（区間の終わり）・aborted。
+        /// </summary>
         public static readonly string[] ReachColumns =
         {
             "participant", "order", "code", "attempt", "segment", "target_number", "position", "position_name", "result", "effector",
             "lit_time", "touch_time", "reach_time", "hand_touches_ignored", "target_x", "target_y", "target_z",
-            "attach_point", "input_site", "mapping",
+            "attach_point", "input_site", "mapping", "row",
         };
+
+        /// <summary>点灯から時間切れになって次へ移したときの result。</summary>
+        public const string TargetTimeoutResult = "target_timeout";
 
         [Tooltip("ターゲットの円の大きさと位置")]
         [SerializeField] TaskLayout layout;
@@ -46,6 +57,8 @@ namespace ExtraLimb.Experiment
         [SerializeField] bool showIdleTargets = true;
         [SerializeField] bool hidePracticeBoardWhenPlaced = true;
         [SerializeField] float hitFlashSeconds = 0.25f;
+        [Tooltip("点灯してからこの秒数たっても触れなければ、時間切れ（target_timeout）として次のターゲットを点灯する。0 なら使わない（触れるまで次へ進まない）")]
+        [SerializeField, Min(0f)] float targetTimeoutSeconds = 10f;
         [SerializeField] Color idleColor = new Color(0.42f, 0.45f, 0.5f);
         [SerializeField] Color litColor = new Color(1f, 0.82f, 0.12f);
         [SerializeField] Color hitColor = new Color(0.3f, 1f, 0.45f);
@@ -66,7 +79,7 @@ namespace ExtraLimb.Experiment
         ReachRing ring;
         bool placed;
         Transform root;
-        LineRenderer outline;
+        readonly List<LineRenderer> outlines = new List<LineRenderer>();
         Material outlineMaterial;
         Transform probeRoot;
         readonly List<Transform> probeSpheres = new List<Transform>();
@@ -78,7 +91,7 @@ namespace ExtraLimb.Experiment
         int segment;
         bool naturalHandsCount;
         int lit = -1;
-        int hits, ignoredForTarget, ignoredInSegment, targetNumber;
+        int hits, ignoredForTarget, ignoredInSegment, targetNumber, timeoutsInSegment;
         double litAt = double.NaN;
         float litAtReal;
         StableRandom sequence;
@@ -103,6 +116,16 @@ namespace ExtraLimb.Experiment
 
         /// <summary>今の区間で、本来の手で触れたが数えなかった回数（前半）。</summary>
         public int IgnoredInSegment => ignoredInSegment;
+
+        /// <summary>今の区間で、時間切れで次へ移した回数。</summary>
+        public int TimeoutsInSegment => timeoutsInSegment;
+
+        /// <summary>点灯から時間切れにするまでの秒（0 なら使わない）。</summary>
+        public float TargetTimeoutSeconds
+        {
+            get => targetTimeoutSeconds;
+            set => targetTimeoutSeconds = Mathf.Max(0f, value);
+        }
 
         /// <summary>点灯しているターゲット（0 始まり、なければ -1）。</summary>
         public int LitIndex => lit;
@@ -172,8 +195,18 @@ namespace ExtraLimb.Experiment
 
         void OnSessionEvent(SessionEvent e)
         {
-            // 最初に実験者が Re-center したとき（校正のとき）に円を置く。体を解いた後（LateUpdate）に置く
-            if (!placed && e.type == SessionEventTypes.RecenterRequest && e.origin != ChangeOrigins.System) placeRequested = true;
+            if (e.type != SessionEventTypes.RecenterRequest || e.origin == ChangeOrigins.System || e.origin == ChangeOrigins.Replay) return;
+            // 円を置く前なら、最初の Re-center（校正のとき）で置く。体を解いた後（LateUpdate）に置く
+            if (!placed)
+            {
+                placeRequested = true;
+                return;
+            }
+            // 実験者・参加者が Re-center したら（Space・A ボタン・パネル・可動域の楽な姿勢の記録）、その姿勢で円も置き直す（2026-12-03）。
+            // 課題の途中（開始の前の待ちから後半の終わりまで）と、課題の開始の自動の Re-center では置き直さない
+            // （開始のときはブロックの最初だけ ConditionRunner が置き直す。同じブロックの条件で円が動かないように）
+            if (e.origin == ChangeOrigins.TrialStart || IsRunning || (runner != null && runner.IsRunning)) return;
+            placeRequested = true;
         }
 
         /// <summary>次の LateUpdate（体を解いた後）で円を置き直す（ブロックの始め。課題の途中は置き直さない）。</summary>
@@ -187,15 +220,17 @@ namespace ExtraLimb.Experiment
 
         // ---- 円を置く ----
 
-        /// <summary>今の胸の位置と向き・身長・肩幅で、円を置く（置き直す）。課題の途中は置き直さない。</summary>
+        /// <summary>今の目（HMD）の位置と向き・身長・肩幅で、円を置く（置き直す）。課題の途中は置き直さない。</summary>
         public bool Place()
         {
             if (IsRunning) return Fail("課題中は円を置き直せません");
             if (layout == null) return Fail("円の設定（ReachLayout）がありません");
-            if (!TryGetBody(out var chest)) return Fail("アバターの準備ができていないため、円を置けません");
+            if (!TryGetBody(out var eyes)) return Fail("アバターか目（HMD）の位置の準備ができていないため、円を置けません");
             var calibration = body.Calibration;
-            ring = layout.Compute(chest, calibration.Height, calibration.ShoulderWidth);
+            ring = layout.Compute(eyes, calibration.Height, calibration.ShoulderWidth);
             placed = true;
+            // 可動域から軸ごとのゲインを決めるときの、ターゲットの位置と触れる球の半径（LimbSession.useRangeCalibration がオフなら使われない）
+            session?.SetTaskTargets(ring.targets, layout.probeRadius);
             BuildVisuals();
             ReportRing("place");
             if (hidePracticeBoardWhenPlaced && practiceBoard != null && practiceBoard.Visible) practiceBoard.Visible = false;
@@ -218,15 +253,24 @@ namespace ExtraLimb.Experiment
             float yaw = Mathf.Atan2(ring.forward.x, ring.forward.z) * Mathf.Rad2Deg;
             string text = $"中心（{Format(ring.center)}）、前の向き {yaw.ToString("F1", CultureInfo.InvariantCulture)}°、半径 {ring.radius * 100f:F1} cm、" +
                           $"ターゲット {ring.Count} 個（半径 {layout.targetRadius * 100f:F1} cm）";
+            if (ring.Rows > 1)
+            {
+                var rows = new List<string>();
+                for (int r = 0; r < ring.Rows; r++)
+                    rows.Add($"{ReachRing.RowName(r, ring.Rows)}：中心（{Format(ring.rowCenters[r])}）半径 {ring.rowRadii[r] * 100f:F1} cm");
+                text += $"、{ring.Rows} 列（{string.Join("／", rows)}）";
+            }
             session.Report(SessionEventTypes.ReachRing, "session", key, "", text,
                 key == "place" ? $"リーチング課題の円を置きました：{text}" : $"リーチング課題の円（記録の開始の前に置いたもの）：{text}");
         }
 
-        bool TryGetBody(out Pose chest)
+        // 円の基準の目（HMD）の姿勢。身長・肩幅を使うので、体（BodyFrameProvider）の準備もできていること
+        bool TryGetBody(out Pose eyes)
         {
-            chest = default;
+            eyes = default;
             HookBody();
-            return body != null && body.IsReady && body.TryGetFrame(HumanBodyBones.UpperChest, out chest);
+            var avatar = session != null ? session.Avatar : null;
+            return body != null && body.IsReady && avatar != null && avatar.TryGetEyePose(out eyes);
         }
 
         /// <summary>
@@ -257,7 +301,7 @@ namespace ExtraLimb.Experiment
                     if (Vector3.Distance(limb.Frame.position, ring.targets[k]) <= reach) reachable = true;
                 }
                 if (reachable) count++;
-                else names.Add(ReachRing.PositionName(k, ring.Count));
+                else names.Add(ring.Name(k));
             }
             unreachable = string.Join("・", names);
             return count;
@@ -274,7 +318,7 @@ namespace ExtraLimb.Experiment
             }
             segment = segmentNumber;
             naturalHandsCount = countNaturalHands;
-            hits = ignoredInSegment = targetNumber = 0;
+            hits = ignoredInSegment = targetNumber = timeoutsInSegment = 0;
             lit = -1;
             LastEffector = EffectorKind.None;
             sequence = new StableRandom(SeedText(segmentNumber));
@@ -342,10 +386,20 @@ namespace ExtraLimb.Experiment
                     flashUntil = Time.realtimeSinceStartup + hitFlashSeconds;
                     LightNext();
                 }
+                else if (IsTimedOut(LitSeconds, targetTimeoutSeconds))
+                {
+                    // 触れないまま時間切れ：記録して次を点灯する（到達には数えない）
+                    WriteRow(TargetTimeoutResult, EffectorKind.None, double.NaN);
+                    timeoutsInSegment++;
+                    LightNext();
+                }
             }
             UpdateColors();
             UpdateProbeVisuals();
         }
+
+        /// <summary>点灯からの秒 litSeconds が、時間切れの秒 timeoutSeconds に達したか（timeoutSeconds が 0 以下なら時間切れにしない）。</summary>
+        public static bool IsTimedOut(float litSeconds, float timeoutSeconds) => timeoutSeconds > 0f && litSeconds >= timeoutSeconds;
 
         /// <summary>
         /// 効果器の球の中心：見た目の指先から、指の付け根の向きへ半径だけ戻った点。球の先端が指先にそろうので、
@@ -421,8 +475,8 @@ namespace ExtraLimb.Experiment
                 .Add(attempt)
                 .Add(segment)
                 .Add(targetNumber)
-                .Add(lit + 1)
-                .Add(ReachRing.PositionName(lit, ring.Count))
+                .Add(ring.IndexInRow(lit) + 1)
+                .Add(ring.Name(lit))
                 .Add(result)
                 .Add(EffectorKinds.Key(effector))
                 .Add(litAt, 3)
@@ -432,7 +486,8 @@ namespace ExtraLimb.Experiment
                 .Add(target.x, 4).Add(target.y, 4).Add(target.z, 4)
                 .Add(spec != null ? spec.attachPointId : config?.attachPointId ?? "")
                 .Add(spec != null ? spec.inputSite.ToString() : config != null ? config.inputSite.ToString() : "")
-                .Add(spec != null ? spec.mappingPresetId : config?.mappingPresetId ?? "");
+                .Add(spec != null ? spec.mappingPresetId : config?.mappingPresetId ?? "")
+                .Add(ring.Row(lit) + 1);
             recorder.WriteTableRow(ReachFileName, ReachColumns, row);
         }
 
@@ -470,26 +525,38 @@ namespace ExtraLimb.Experiment
                 spheres[k].position = ring.targets[k];
                 spheres[k].localScale = Vector3.one * (layout.targetRadius * 2f);
             }
-            if (outline == null)
+            if (outlineMaterial == null)
             {
-                var go = new GameObject("ReachRingOutline");
-                go.transform.SetParent(root, false);
-                outline = go.AddComponent<LineRenderer>();
-                outline.loop = true;
-                outline.useWorldSpace = true;
-                outline.widthMultiplier = 0.002f;
-                outline.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                outline.receiveShadows = false;
                 outlineMaterial = new Material(shader);
                 SetColor(outlineMaterial, idleColor * 0.8f);
-                outline.sharedMaterial = outlineMaterial;
+            }
+            // 円の線は列ごとに1本
+            while (outlines.Count < ring.Rows)
+            {
+                var go = new GameObject($"ReachRingOutline_{outlines.Count + 1}");
+                go.transform.SetParent(root, false);
+                var line = go.AddComponent<LineRenderer>();
+                line.loop = true;
+                line.useWorldSpace = true;
+                line.widthMultiplier = 0.002f;
+                line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                line.receiveShadows = false;
+                line.sharedMaterial = outlineMaterial;
+                outlines.Add(line);
             }
             const int segments = 72;
-            outline.positionCount = segments;
-            for (int i = 0; i < segments; i++)
+            for (int r = 0; r < outlines.Count; r++)
             {
-                float angle = i * 2f * Mathf.PI / segments;
-                outline.SetPosition(i, ring.center + ring.radius * (Mathf.Cos(angle) * ring.right + Mathf.Sin(angle) * ring.up));
+                var line = outlines[r];
+                bool used = r < ring.Rows;
+                line.gameObject.SetActive(used);
+                if (!used) continue;
+                line.positionCount = segments;
+                for (int i = 0; i < segments; i++)
+                {
+                    float angle = i * 2f * Mathf.PI / segments;
+                    line.SetPosition(i, ring.rowCenters[r] + ring.rowRadii[r] * (Mathf.Cos(angle) * ring.right + Mathf.Sin(angle) * ring.up));
+                }
             }
             UpdateVisibility();
             UpdateColors();

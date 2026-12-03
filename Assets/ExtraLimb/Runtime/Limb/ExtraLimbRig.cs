@@ -49,6 +49,8 @@ namespace ExtraLimb.Limb
 
         [Header("根元の座標（x は外向きが正、m）")]
         [SerializeField] LimbFrameBone frameBone = LimbFrameBone.AttachBone;
+        [Tooltip("付け根を与えていないときの根元の向きを水平にそろえる（骨の傾きは使わない。付け根を与えたときは AttachPointRegistry の設定に従う）")]
+        [SerializeField] bool levelFrame = true;
         [Tooltip("手首の既定位置（制御則の基準位置 p_b）")]
         [SerializeField] Vector3 restHandPosition = new Vector3(0.12f, -0.06f, 0.30f);
         [Tooltip("肘を向けたい点")]
@@ -148,7 +150,9 @@ namespace ExtraLimb.Limb
             get
             {
                 if (!initialized) return new Pose(transform.position, transform.rotation);
-                return new Pose(upperArm.position, mounted ? mountFrameRotation : frameSource.rotation * frameOffset);
+                if (mounted) return new Pose(upperArm.position, mountFrameRotation);
+                var rotation = frameSource.rotation * frameOffset;
+                return new Pose(upperArm.position, levelFrame ? FrameLeveling.Level(rotation, Vector3.up) : rotation);
             }
         }
 
@@ -342,5 +346,23 @@ namespace ExtraLimb.Limb
 
         /// <summary>手首を根元の座標の点へ動かす。</summary>
         public void SolveLocal(Vector3 targetLocal, float weight = 1f) => Solve(FrameToWorld(targetLocal), weight);
+
+        /// <summary>
+        /// 手首を根元の座標の点 wristLocal に置いたときの、触れる点と指先の向き（どちらも根元の座標）。
+        /// 手の向きは腕の姿勢で変わる（前腕の延長）ので、実際に腕を解いて求める。腕はその姿勢になるので、
+        /// 呼んだ後は同じフレームのうちに Solve し直すこと（可動域からゲインを決めるときに使う、2026-12-02）。
+        /// </summary>
+        public void ContactAtWrist(Vector3 wristLocal, out Vector3 contactLocal, out Vector3 directionLocal)
+        {
+            if (!initialized)
+            {
+                contactLocal = wristLocal;
+                directionLocal = Vector3.forward;
+                return;
+            }
+            SolveLocal(wristLocal);
+            contactLocal = WorldToFrame(ContactPoint);
+            directionLocal = Quaternion.Inverse(Frame.rotation) * ContactDirection;
+        }
     }
 }

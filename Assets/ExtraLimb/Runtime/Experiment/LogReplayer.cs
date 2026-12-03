@@ -360,7 +360,8 @@ namespace ExtraLimb.Experiment
                     config.referenceSourceId = MapSource(config.referenceSourceId);
                     session.Apply(channel, config);
                     if (limb.stateSaved)
-                        channel.RestoreState(limb.recentered, new Pose(limb.neutralPosition, SafeRotation(limb.neutralRotation)), limb.hasForward, limb.forward);
+                        channel.RestoreState(limb.recentered, new Pose(limb.neutralPosition, SafeRotation(limb.neutralRotation)), limb.hasForward, limb.forward,
+                            limb.hasKneeSegment, limb.kneeSegment);
                     else if (jumped)
                         channel.RequestRecenter();
                 }

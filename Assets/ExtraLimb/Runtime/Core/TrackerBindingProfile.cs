@@ -22,22 +22,41 @@ namespace ExtraLimb.Core
         }
     }
 
-    /// <summary>「前を記録」で求めた体の前の向き（基準の座標、水平の単位ベクトル）。基準ごとに持つ。</summary>
+    /// <summary>体の前の向き（基準の座標、水平の単位ベクトル）。基準ごとに持ち、全部の追加肢・条件で使う。</summary>
     [Serializable]
     public class ForwardCalibration
     {
+        /// <summary>すねの振りで測った（ShinSwingForward。2026-12-03）。Re-center のときも左右の組で上書きしない。</summary>
+        public const string ShinSwing = "shin_swing";
+
+        /// <summary>左右の同じ部位のトラッカーを結ぶ線から求めた。</summary>
+        public const string Sides = "sides";
+
         public string referenceId = "";
         public Vector3 forward = Vector3.forward;
+
+        /// <summary>求め方（ShinSwing・Sides。古い記録や「入力の部位を前へ出す」で記録したものは空）。</summary>
+        public string source = "";
+
+        /// <summary>すねの振りで測ったときの参加者ID（実験モードでなければ空）と日時（ISO 8601）。</summary>
+        public string participantId = "";
+        public string measuredAt = "";
 
         public ForwardCalibration()
         {
         }
 
-        public ForwardCalibration(string referenceId, Vector3 forward)
+        public ForwardCalibration(string referenceId, Vector3 forward, string source = "", string participantId = "", string measuredAt = "")
         {
             this.referenceId = referenceId;
             this.forward = forward;
+            this.source = source ?? "";
+            this.participantId = participantId ?? "";
+            this.measuredAt = measuredAt ?? "";
         }
+
+        /// <summary>すねの振りで測ったものか。</summary>
+        public bool IsMeasured => source == ShinSwing;
     }
 
     /// <summary>
@@ -108,24 +127,32 @@ namespace ExtraLimb.Core
             if (site != BodySite.Unknown) bindings.Add(new TrackerBinding(serial, site));
         }
 
-        /// <summary>その基準での体の前の向きを記録する（水平の単位ベクトル）。</summary>
-        public void SetForward(string referenceId, Vector3 forward)
+        /// <summary>その基準での体の前の向きを記録する（水平の単位ベクトル）。source などは ForwardCalibration を参照。</summary>
+        public void SetForward(string referenceId, Vector3 forward, string source = "", string participantId = "", string measuredAt = "")
         {
             if (string.IsNullOrEmpty(referenceId)) throw new ArgumentException("基準のIDが空です", nameof(referenceId));
             if (forward.sqrMagnitude < 1e-12f) throw new ArgumentException("向きが0です", nameof(forward));
             forwards.RemoveAll(f => f.referenceId == referenceId);
-            forwards.Add(new ForwardCalibration(referenceId, forward.normalized));
+            forwards.Add(new ForwardCalibration(referenceId, forward.normalized, source, participantId, measuredAt));
         }
 
         public bool TryGetForward(string referenceId, out Vector3 forward)
         {
-            foreach (var calibration in forwards)
+            bool found = TryGetForwardCalibration(referenceId, out var calibration);
+            forward = found ? calibration.forward : Vector3.forward;
+            return found;
+        }
+
+        /// <summary>その基準の前の向きの記録（求め方・参加者・日時も）。</summary>
+        public bool TryGetForwardCalibration(string referenceId, out ForwardCalibration calibration)
+        {
+            foreach (var candidate in forwards)
             {
-                if (calibration.referenceId != referenceId) continue;
-                forward = calibration.forward;
-                return forward.sqrMagnitude > 1e-12f;
+                if (candidate == null || candidate.referenceId != referenceId || candidate.forward.sqrMagnitude <= 1e-12f) continue;
+                calibration = candidate;
+                return true;
             }
-            forward = Vector3.forward;
+            calibration = null;
             return false;
         }
 

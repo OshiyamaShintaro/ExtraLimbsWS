@@ -326,6 +326,121 @@ namespace ExtraLimb.Tests.EditMode
             float longText = HmdNotice.FittedFontSize("追加肢だけで触れます", 110f, 8.5f);
             Assert.That(longText, Is.LessThan(110f));
             Assert.That(longText * 10f, Is.LessThanOrEqualTo(110f * 8.5f + 0.01f), "板の幅に収まる");
+            Assert.That(HmdNotice.FittedFontSize("条件が\n変わります", 110f, 8.5f), Is.EqualTo(110f), "改行で分けた行ごとに数える");
+        }
+
+        // HMD の板：幅 1024 ピクセルに fontSize 110 で 8.5 字、高さは 1 行のとき 256、折り返したとき 512 ピクセルまで
+        const float NoticeFont = 110f, NoticeChars = 8.5f, NoticeMaxHeight = 512f;
+
+        static void AssertFits(HmdNotice.NoticeLayout layout)
+        {
+            Assert.That(layout.height, Is.LessThanOrEqualTo(NoticeMaxHeight + 0.01f), "板の高さの上限に収まる");
+            float capacity = NoticeChars * NoticeFont / layout.fontSize;
+            foreach (var line in layout.text.Split('\n'))
+            {
+                float width = 0f;
+                foreach (char c in line) width += c < 0x2E80 ? 0.55f : 1f;
+                Assert.That(width, Is.LessThanOrEqualTo(capacity + 1f), $"「{line}」が板の幅に収まる（句読点のぶら下げは1字まで）");
+                Assert.That("、。）」".IndexOf(line.Length > 0 ? line[0] : 'x'), Is.LessThan(0), $"「{line}」の行頭に句読点・閉じ括弧を置かない");
+            }
+        }
+
+        [Test]
+        public void NoticeLayout_ShortTextStaysOneLine()
+        {
+            var layout = HmdNotice.Layout("条件が変わります", NoticeFont, NoticeChars, NoticeMaxHeight);
+            Assert.That(layout.lines, Is.EqualTo(1));
+            Assert.That(layout.fontSize, Is.EqualTo(NoticeFont));
+
+            // 少し長い文は、今までどおり字を少し小さくして1行で
+            var slightlyLong = HmdNotice.Layout("追加肢だけで触れます", NoticeFont, NoticeChars, NoticeMaxHeight);
+            Assert.That(slightlyLong.lines, Is.EqualTo(1));
+            Assert.That(slightlyLong.fontSize, Is.EqualTo(HmdNotice.FittedFontSize("追加肢だけで触れます", NoticeFont, NoticeChars)).Within(1e-3f));
+        }
+
+        [Test]
+        public void NoticeLayout_LongTextWrapsAndStaysLarge()
+        {
+            const string text = "楽な姿勢で、両足をそろえて止まってください";
+            var layout = HmdNotice.Layout(text, NoticeFont, NoticeChars, NoticeMaxHeight);
+
+            Assert.That(layout.lines, Is.GreaterThan(1));
+            Assert.That(layout.fontSize, Is.GreaterThan(2f * HmdNotice.FittedFontSize(text, NoticeFont, NoticeChars)), "1行に縮めるより2倍以上大きい");
+            Assert.That(layout.text.Replace("\n", ""), Is.EqualTo(text), "字は変えない");
+            AssertFits(layout);
+        }
+
+        [Test]
+        public void NoticeLayout_RangePromptWithNewline()
+        {
+            // 可動域の楽な姿勢の案内（2行）。前は2行を1行として数えていたので、字がとても小さかった
+            var neutral = RangeRecipes.For(BodySite.RightAnkle)[0];
+            string text = ConditionRunner.RangePrompt(neutral);
+            var layout = HmdNotice.Layout(text, NoticeFont, NoticeChars, NoticeMaxHeight);
+
+            Assert.That(layout.fontSize, Is.GreaterThan(60f));
+            Assert.That(layout.text.Replace("\n", ""), Is.EqualTo(text.Replace("\n", "")));
+            AssertFits(layout);
+        }
+
+        [Test]
+        public void NoticeLayout_AllRangePromptsBreakBetweenWords()
+        {
+            // 可動域の案内は、どれも語の途中（「持ち｜上げて」「くださ｜い」）で折らずに大きく出る（2026-12-03）
+            foreach (var site in new[] { BodySite.RightAnkle, BodySite.RightKnee, BodySite.RightShoulder })
+            foreach (var pose in RangeRecipes.For(site))
+            {
+                string text = ConditionRunner.RangePrompt(pose);
+                var layout = HmdNotice.Layout(text, NoticeFont, NoticeChars, NoticeMaxHeight);
+                float capacity = NoticeChars * NoticeFont / layout.fontSize;
+                HmdNotice.Wrap(text, capacity, out bool forced);
+                Assert.That(forced, Is.False, $"{pose.id}：{layout.text}");
+                Assert.That(layout.fontSize, Is.GreaterThan(60f), pose.id);
+                StringAssert.DoesNotContain("持ち\n", layout.text, pose.id);
+                AssertFits(layout);
+            }
+        }
+
+        [Test]
+        public void NoticeLayout_ForwardPromptsBreakBetweenWords()
+        {
+            // 前の向きを測る案内（すねの振り、2026-12-03。足首・膝の可動域の「膝を伸ばす」でも両脚のときに出す）も、語の途中で折らずに大きく出る
+            foreach (var text in new[]
+            {
+                ConditionRunner.ForwardBentPrompt, ConditionRunner.ForwardExtendBothPrompt,
+                ConditionRunner.ForwardExtendRightPrompt, ConditionRunner.ForwardExtendLeftPrompt,
+            })
+            {
+                var layout = HmdNotice.Layout(text, NoticeFont, NoticeChars, NoticeMaxHeight);
+                float capacity = NoticeChars * NoticeFont / layout.fontSize;
+                HmdNotice.Wrap(text, capacity, out bool forced);
+                Assert.That(forced, Is.False, layout.text);
+                Assert.That(layout.fontSize, Is.GreaterThan(60f), text);
+                AssertFits(layout);
+            }
+        }
+
+        [Test]
+        public void NoticeWrap_BreaksAtPunctuationAndKanaToKanji()
+        {
+            var lines = HmdNotice.Wrap("楽な姿勢で、両足をそろえて止まってください", 8.5f);
+            Assert.That(lines, Is.EqualTo(new[] { "楽な姿勢で、", "両足をそろえて", "止まってください" }));
+
+            // 数の前後でも折り返せる（「くら｜い」のような語の途中で折らない）
+            var number = HmdNotice.Wrap("足を床につけたまま、脚を横へ45°くらい開いてください", 10f);
+            Assert.That(number, Is.EqualTo(new[] { "足を床につけたまま、", "脚を横へ45°くらい", "開いてください" }));
+            var beforeKana = HmdNotice.Wrap("脚を横へ45°くらい開いてください", 8f);
+            Assert.That(beforeKana[0], Is.EqualTo("脚を横へ45°"));
+
+            // 漢字＋送り仮名1字＋漢字（「持ち上げる」）の途中では折らない。助詞（「足を｜床に」）では折れる
+            var compound = HmdNotice.Wrap("膝を30°くらい持ち上げてください", 9.5f);
+            Assert.That(compound, Is.EqualTo(new[] { "膝を30°くらい", "持ち上げてください" }));
+            var particle = HmdNotice.Wrap("左足を床につけてください", 3.5f);
+            Assert.That(particle[0], Is.EqualTo("左足を"));
+
+            // 改行はそのまま、句読点は行頭に置かない
+            var kept = HmdNotice.Wrap("あいうえおかきくけ。\n次", 9f);
+            Assert.That(kept, Is.EqualTo(new[] { "あいうえおかきくけ。", "次" }));
         }
     }
 }

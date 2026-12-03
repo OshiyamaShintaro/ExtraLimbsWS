@@ -188,10 +188,10 @@ namespace ExtraLimb.Tests.EditMode
 
             Assert.That(columns.Distinct().Count(), Is.EqualTo(columns.Count));
             Assert.That(columns.Take(5), Is.EqualTo(new[] { "frame", "time", "unix_ms", "dt", "rev" }));
-            Assert.That(columns, Does.Contain("r_move_r").And.Contain("l_twist_r").And.Contain("r_held").And.Contain("hand_l_grip"));
+            Assert.That(columns, Does.Contain("r_move_r").And.Contain("l_twist_r").And.Contain("r_extend_knee").And.Contain("r_held").And.Contain("hand_l_grip"));
             Assert.That(columns, Does.Contain("right_ankle_qw").And.Contain("head_px"));
-            // 5（共通）＋ 21 × 2（追加肢）＋ 6（本来の手）＋ 8 × 2（部位）
-            Assert.That(columns.Count, Is.EqualTo(5 + 21 * 2 + 6 + 8 * 2));
+            // 5（共通）＋ 22 × 2（追加肢。膝の曲げ伸ばしの列も）＋ 6（本来の手）＋ 8 × 2（部位）
+            Assert.That(columns.Count, Is.EqualTo(5 + 22 * 2 + 6 + 8 * 2));
         }
 
         [Test]
@@ -210,8 +210,8 @@ namespace ExtraLimb.Tests.EditMode
             Assert.That(ExperimentRecorder.WithBothSides(new[] { BodySite.LeftKnee, BodySite.LeftKnee, BodySite.Unknown }),
                 Is.EqualTo(new[] { BodySite.LeftKnee, BodySite.RightKnee }));
             Assert.That(ExperimentRecorder.WithBothSides(null), Is.Empty);
-            // 5（共通）＋ 21 × 2（追加肢）＋ 6（本来の手）＋ 8 × 12（部位）
-            Assert.That(ExperimentRecorder.FrameColumns(sites).Count, Is.EqualTo(149));
+            // 5（共通）＋ 22 × 2（追加肢）＋ 6（本来の手）＋ 8 × 12（部位）
+            Assert.That(ExperimentRecorder.FrameColumns(sites).Count, Is.EqualTo(151));
         }
 
         [Test]

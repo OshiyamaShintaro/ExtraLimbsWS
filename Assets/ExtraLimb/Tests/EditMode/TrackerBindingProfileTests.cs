@@ -131,6 +131,29 @@ namespace ExtraLimb.Tests.EditMode
         }
 
         [Test]
+        public void SetForward_KeepsHowItWasMeasured()
+        {
+            // すねの振りで測った前の向きは、求め方・参加者・日時と一緒に残す（2026-12-03）。Re-center のときに左右の組で上書きしない目印
+            var profile = new TrackerBindingProfile();
+            profile.SetForward("room:SteamVR", new Vector3(0f, 0f, 2f), ForwardCalibration.ShinSwing, "P01", "2026-12-03T18:20:00");
+            var loaded = TrackerBindingProfile.FromJson(profile.ToJson());
+            Assert.That(loaded.TryGetForwardCalibration("room:SteamVR", out var calibration), Is.True);
+            Assert.That(calibration.IsMeasured, Is.True);
+            Assert.That(calibration.participantId, Is.EqualTo("P01"));
+            Assert.That(calibration.measuredAt, Is.EqualTo("2026-12-03T18:20:00"));
+            TestMath.AreClose(Vector3.forward, calibration.forward);
+
+            // 左右の組から求めた向きで書き換えると、測った印は消える
+            loaded.SetForward("room:SteamVR", Vector3.right, ForwardCalibration.Sides);
+            Assert.That(loaded.TryGetForwardCalibration("room:SteamVR", out calibration) && calibration.IsMeasured, Is.False);
+
+            // 前の版のファイル（求め方の欄がない）は、測った向きではない
+            var old = TrackerBindingProfile.FromJson("{\"bindings\":[],\"forwards\":[{\"referenceId\":\"room:SteamVR\",\"forward\":{\"x\":0.0,\"y\":0.0,\"z\":1.0}}]}");
+            Assert.That(old.TryGetForwardCalibration("room:SteamVR", out calibration), Is.True);
+            Assert.That(calibration.IsMeasured, Is.False);
+        }
+
+        [Test]
         public void SetForward_InvalidArguments_Throw()
         {
             var profile = new TrackerBindingProfile();

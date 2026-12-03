@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using ExtraLimb.Core;
 using ExtraLimb.Experiment;
 using ExtraLimb.Limb;
+using ExtraLimb.Tracking;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -15,6 +17,7 @@ namespace ExtraLimb.UI
     /// G（予備の把持）は押している間だけ GraspRig.KeyPressed を立てる（GraspRig より前に動くよう、実行順を 10005 にしてある）。
     /// 実験モードでは、条件で決まる設定を変えるキー（生やす位置・入力の部位・型・ゲイン・2本目）は効かない（左右の選択は、設定を見る追加肢を選ぶだけなので効く）。
     /// デモモードでは、Enter で今の設定のまま練習（リーチング課題）を始める。
+    /// 右のコントローラーの A ボタンを押しても Re-center する（Space と同じ。出どころは button:A。2026-12-03）。
     /// </summary>
     [DefaultExecutionOrder(10005)]
     public class HotkeyMap : MonoBehaviour
@@ -33,8 +36,9 @@ namespace ExtraLimb.UI
             ("StartTrial", "課題を開始"),
             ("AbortTrial", "課題を中止"),
             ("RedoCondition", "今の条件をやり直し"),
+            ("CaptureRange", "可動域：今の姿勢を記録（測っていなければ始める。足首のトラッカーがあれば、すねの振りで前の向きも測る。測っている間はコントローラーのトリガーでも記録）"),
             ("Rating", "口頭評価を入力（上の項目から順に）"),
-            ("Recenter", "Re-center"),
+            ("Recenter", "Re-center（右のコントローラーの A ボタンでも）"),
             ("RecordForward", "前の向きを記録"),
             ("AttachPoint1", "生やす位置：肩の上"),
             ("AttachPoint2", "生やす位置：脇腹"),
@@ -76,6 +80,9 @@ namespace ExtraLimb.UI
         InputActionAsset runtimeActions;
         InputActionMap map;
         InputAction graspAction;
+        // 右のコントローラーの A ボタン（Re-center）。押した瞬間に1回だけ
+        static readonly string ButtonAOrigin = ChangeOrigins.Button("A");
+        bool recenterButtonWasPressed;
         readonly List<(InputAction action, Action<InputAction.CallbackContext> handler)> handlers =
             new List<(InputAction, Action<InputAction.CallbackContext>)>();
 
@@ -180,6 +187,7 @@ namespace ExtraLimb.UI
             });
             Bind("AbortTrial", _ => runner?.Abort());
             Bind("RedoCondition", _ => runner?.Redo());
+            Bind("CaptureRange", _ => runner?.CaptureRangePose());
             BindRating();
             graspAction = map.FindAction("Grasp");
             map.Enable();
@@ -201,6 +209,13 @@ namespace ExtraLimb.UI
         {
             var grasp = session != null ? session.Grasp : null;
             if (grasp != null) grasp.KeyPressed = graspAction != null && graspAction.IsPressed() && !IsTyping;
+
+            // コントローラーのボタンなので、パネルの文字の欄に入力していても効かせる
+            bool recenterButton = ControllerInput.Provider.GetPrimaryButton(ControllerHand.Right);
+            if (recenterButton && !recenterButtonWasPressed && session != null)
+                using (session.WithOrigin(ButtonAOrigin))
+                    session.RequestRecenter();
+            recenterButtonWasPressed = recenterButton;
         }
 
         bool IsTyping => panel != null && panel.IsTypingText;

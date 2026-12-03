@@ -1,0 +1,30 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a1db6b52316b45b29cb0a616b1c095e3, type: 3}
+  m_Name: 02_KneeBend
+  m_EditorClassIdentifier: ExtraLimb.Core::ExtraLimb.Core.MappingPreset
+  id: knee_bend
+  displayName: "膝：曲げ伸ばしで前後"
+  site: 9
+  mapping:
+    right:
+      channel: 1
+      scale: 1
+    up:
+      channel: 2
+      scale: 1
+    forward:
+      channel: 7
+      scale: 1
+    leverLength: 0.3
+  gain: 2
+  instruction: "膝を伸ばす→奥、膝を曲げる→手前、膝を外へ開く→右、膝を上げる→上（膝のトラッカーは腿のお皿の上。曲げ伸ばしは同じ側の足首のトラッカーとの2点で測る）"

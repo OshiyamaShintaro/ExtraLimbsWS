@@ -64,10 +64,11 @@ namespace ExtraLimb.Experiment
         [Tooltip("振ってからこの秒数の間、割り当てのボタンを出す")]
         [SerializeField] float recentMotionSeconds = 4f;
 
-        [Header("前を記録")]
+        [Header("前の向き")]
         [Tooltip("前を記録するのに必要な、水平の変位（cm）")]
         [SerializeField] float minForwardGestureCm = 5f;
-        [Tooltip("Re-center のときに、左右の同じ部位のトラッカーを結ぶ線から前の向きを求める（2026-11-13）。組がなければ保存した前の向きのまま")]
+        [Tooltip("Re-center のときに、左右の同じ部位のトラッカーを結ぶ線から前の向きを求める（2026-11-13）。組がなければ保存した前の向きのまま。" +
+                 "すねの振りで前を測ってあれば（可動域の測定の始め。2026-12-03）、そちらを使い、左右の組は付け間違いの確認にだけ使う")]
         [SerializeField] bool autoForwardFromSides = true;
         [Tooltip("左右のトラッカーの水平の間隔がこれ（cm）より短ければ、その組は使わない")]
         [SerializeField] float minSideSeparationCm = 15f;
@@ -75,6 +76,18 @@ namespace ExtraLimb.Experiment
         [Header("表示")]
         [Tooltip("手首のIKターゲットの目印（右は水色、左は桃色の球）を出すか")]
         [SerializeField] bool showTargetMarker = true;
+
+        [Header("可動域のキャリブレーション（2026-12-02）")]
+        [Tooltip("参加者ごとに入力の部位の可動域を測り、可動域の真ん中の reachFraction の中で指先がすべてのターゲットに届くように、軸ごと・向きごとのゲインを決める。" +
+                 "オフなら今までどおり共通の位置ゲイン")]
+        [SerializeField] bool useRangeCalibration;
+        [Tooltip("可動域のうち、ターゲットの範囲に使う割合。残りを両端に同じだけ余裕として残す（既定 0.8 = 片側 10%、両側で 20%。2026-12-03）。" +
+                 "どの軸も、端の姿勢より可動域の幅の (1 − この値)/2 手前で、指先（触れる球の中心）が一番外のターゲットの中心に届く。" +
+                 "楽な姿勢が端になる軸（足首・膝）では、楽な姿勢の側も同じだけ余裕を持たせる（足を床へ下ろしきらなくても一番下のターゲットに届く）")]
+        [SerializeField, Range(0.1f, 1f)] float reachFraction = RangeGains.DefaultReachFraction;
+        [Tooltip("楽な姿勢が可動域の端になる軸で、休めの手先をターゲットの範囲の端より外に出す最小の量（範囲の幅に対する比）。" +
+                 "ふつうは楽な姿勢の側の余裕の分で、それより外に出る")]
+        [SerializeField, Range(0f, 0.5f)] float restOutsideMargin = RangeGains.DefaultRestOutsideMargin;
 
         static readonly Color[] MarkerColors = { new Color(0.3f, 0.9f, 1f), new Color(1f, 0.45f, 0.85f) };
 
@@ -90,6 +103,12 @@ namespace ExtraLimb.Experiment
         bool tickedAfterBody;
         int lastTickFrame = -1;
         string bodyMessage = "";
+
+        // 可動域（右の部位ごと）と、ゲインを決めるときのターゲットの位置（ワールド）
+        readonly Dictionary<BodySite, SiteRange> ranges = new Dictionary<BodySite, SiteRange>();
+        Vector3[] taskTargets;
+        // 触れたかを決める指先の球の半径（球の中心は見た目の指先から指の付け根の向きへこれだけ戻った点）
+        float taskContactRadius;
 
         // 今の変更がどこから来たか（ホットキーとパネルの処理の間だけ書き換える）
         string origin = ChangeOrigins.Api;
@@ -158,6 +177,131 @@ namespace ExtraLimb.Experiment
         }
 
         internal float MinForwardGestureMeters => minForwardGestureCm * 0.01f;
+
+        // ---- 可動域とゲイン（2026-12-02） ----
+
+        /// <summary>可動域から軸ごとのゲインを決めるか（シーンごとの設定）。</summary>
+        public bool UseRangeCalibration
+        {
+            get => useRangeCalibration;
+            set
+            {
+                if (useRangeCalibration == value) return;
+                useRangeCalibration = value;
+                InvalidateGains();
+            }
+        }
+
+        /// <summary>可動域のうち、ターゲットの範囲に使う割合（両端に (1 − この値)/2 ずつ余裕を残す）。</summary>
+        public float ReachFraction
+        {
+            get => reachFraction;
+            set
+            {
+                reachFraction = Mathf.Clamp(value, 0.1f, 1f);
+                InvalidateGains();
+            }
+        }
+
+        /// <summary>片側の軸で、休めの手先をターゲットの範囲の端より外に出す最小の量（範囲の幅に対する比）。</summary>
+        public float RestOutsideMargin
+        {
+            get => restOutsideMargin;
+            set
+            {
+                restOutsideMargin = Mathf.Clamp(value, 0f, 0.5f);
+                InvalidateGains();
+            }
+        }
+
+        /// <summary>測ってある可動域（右の部位ごと）。</summary>
+        public IEnumerable<SiteRange> Ranges => ranges.Values;
+
+        /// <summary>部位の可動域（左の部位なら右で測ったもの）。なければ null。</summary>
+        public SiteRange RangeOf(BodySite site)
+        {
+            ranges.TryGetValue(BodySites.OnSide(site, left: false), out var range);
+            return range;
+        }
+
+        /// <summary>可動域を入れる（同じ部位は置き換える）。ゲインは次の計算で決め直す。</summary>
+        public void SetRange(SiteRange range)
+        {
+            if (range == null) return;
+            ranges[BodySites.OnSide(range.site, left: false)] = range;
+            InvalidateGains();
+        }
+
+        /// <summary>測った可動域をすべて消す（参加者が変わったとき）。</summary>
+        public void ClearRanges()
+        {
+            if (ranges.Count == 0) return;
+            ranges.Clear();
+            InvalidateGains();
+        }
+
+        /// <summary>
+        /// ゲインを決めるときのターゲットの位置（ワールド）。リーチング課題が円を置いたときに入れる。null なら共通のゲイン。
+        /// contactRadius は触れたかを決める指先の球の半径（ReachTask.FingertipProbeCenter と同じ球で、その中心をターゲットの中心に合わせる）。
+        /// </summary>
+        public void SetTaskTargets(IReadOnlyList<Vector3> worldTargets, float contactRadius = 0f)
+        {
+            if (worldTargets == null || worldTargets.Count == 0)
+            {
+                taskTargets = null;
+            }
+            else
+            {
+                taskTargets = new Vector3[worldTargets.Count];
+                for (int i = 0; i < taskTargets.Length; i++) taskTargets[i] = worldTargets[i];
+            }
+            taskContactRadius = Mathf.Max(0f, contactRadius);
+            InvalidateGains();
+        }
+
+        /// <summary>ゲインを決めるターゲットがあるか。</summary>
+        public bool HasTaskTargets => taskTargets != null;
+
+        void InvalidateGains()
+        {
+            foreach (var channel in channels) channel.InvalidateGains();
+        }
+
+        /// <summary>
+        /// その追加肢の軸ごとのゲイン（可動域のキャリブレーションを使わない、可動域・ターゲットがない、測らない部位なら null）。
+        /// 可動域は、その追加肢のマッピングの型で手先の軸の値にする（左の追加肢は右で測った値を鏡に写す）。
+        /// ターゲットは、今の追加肢の根元の座標で「指先の球の中心がターゲットの中心に来る手首の位置」に直す（制御則が動かすのは手首なので）。
+        /// そのために腕を解くので、呼んだ後は同じフレームのうちに腕を解き直す（LimbChannel.Tick がこの後で解く）。
+        /// </summary>
+        internal AxisGains ComputeGains(LimbChannel channel, List<string> warnings)
+        {
+            if (!useRangeCalibration || taskTargets == null || channel?.Limb == null || !channel.Limb.IsReady) return null;
+            var site = channel.Config.inputSite;
+            var range = RangeOf(site);
+            if (range == null || !RangeRecipes.Has(site)) return null;
+            var axes = RangeCalibration.Axes(range, channel.Config.axisMapping, BodySites.IsLeft(site));
+            var goals = WristGoals(channel);
+            var gains = RangeGains.Compute(axes, channel.Pipeline.BasePosition, goals, reachFraction, restOutsideMargin, warnings);
+            return gains.Any ? gains : null;
+        }
+
+        /// <summary>ターゲットごとに、指先の球の中心がターゲットの中心に来る手首の位置（根元の座標。手首は届く範囲に収める）。</summary>
+        internal Vector3[] WristGoals(LimbChannel channel)
+        {
+            if (taskTargets == null || channel?.Limb == null) return null;
+            var limb = channel.Limb;
+            var workspace = channel.Pipeline.Workspace;
+            Func<Vector3, Vector3> clamp = workspace != null ? workspace.Clamp : (Func<Vector3, Vector3>)null;
+            Vector3 ContactCenter(Vector3 wrist)
+            {
+                limb.ContactAtWrist(wrist, out var contact, out var direction);
+                return ReachTask.FingertipProbeCenter(contact, direction, taskContactRadius);
+            }
+            var goals = new Vector3[taskTargets.Length];
+            for (int i = 0; i < goals.Length; i++)
+                goals[i] = RangeGains.WristGoalFor(limb.WorldToFrame(taskTargets[i]), ContactCenter, clamp);
+            return goals;
+        }
 
         /// <summary>
         /// 前の向きを左右のトラッカーから求める組の優先順（右の部位で書く。左はその鏡）。肩は胴の向きそのもの。膝は座ると太ももが前を向く。
@@ -243,7 +387,76 @@ namespace ExtraLimb.Experiment
         // 左右のトラッカーから求めた前の向きを保存する（組が使えなくなったときに使う）
         internal void SaveForward(LimbChannel source)
         {
-            if (bindings != null) bindings.SaveForward(source.ReferenceId, source.Pipeline.BodyFrame.Forward);
+            if (bindings != null) bindings.SaveForward(source.ReferenceId, source.Pipeline.BodyFrame.Forward, ForwardCalibration.Sides);
+        }
+
+        // ---- すねの振りで前の向きを測る（2026-12-03） ----
+
+        /// <summary>
+        /// すねの振りで測った前の向き（その基準のもの）。左右の組や保存した向きより優先し、全部の追加肢・条件で使う。
+        /// </summary>
+        public bool TryGetMeasuredForward(string referenceId, out ForwardCalibration calibration)
+        {
+            calibration = null;
+            return bindings != null && !string.IsNullOrEmpty(referenceId)
+                && bindings.TryGetForwardCalibration(referenceId, out calibration) && calibration.IsMeasured;
+        }
+
+        /// <summary>基準と同じ空間に、前の向きを測るのに使える足首のトラッカーがあるか（トラッカーなしにした部位は除く）。</summary>
+        public bool CanMeasureForward(string referenceId)
+        {
+            if (registry == null || !registry.TryGet(referenceId, out var reference)) return false;
+            foreach (var ankle in new[] { BodySite.RightAnkle, BodySite.LeftAnkle })
+                if (!IsSiteHeld(ankle) && registry.FindBySite(ankle, reference.Space) != null) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// 左右の脚の足首と膝のトラッカーの位置（基準の座標）と、基準の座標の上。追跡できていない・トラッカーなしにした部位は使わない。
+        /// 基準を追跡できなければ false。
+        /// </summary>
+        public bool TrySampleLegs(string referenceId, out LegSample right, out LegSample left, out Vector3 up)
+        {
+            right = left = LegSample.None;
+            up = Vector3.up;
+            if (registry == null || !registry.TryGet(referenceId, out var reference) || !reference.TryGetPose(out var referencePose)) return false;
+            up = Quaternion.Inverse(referencePose.rotation) * Vector3.up;
+            right = SampleLeg(reference.Space, referencePose, BodySite.RightAnkle, BodySite.RightKnee);
+            left = SampleLeg(reference.Space, referencePose, BodySite.LeftAnkle, BodySite.LeftKnee);
+            return true;
+        }
+
+        LegSample SampleLeg(PoseSpace space, Pose referencePose, BodySite ankleSite, BodySite kneeSite)
+        {
+            if (!TrySitePoint(space, referencePose, ankleSite, out var ankle)) return LegSample.None;
+            return TrySitePoint(space, referencePose, kneeSite, out var knee) ? LegSample.WithKnee(ankle, knee) : LegSample.AnkleOnly(ankle);
+        }
+
+        bool TrySitePoint(PoseSpace space, Pose referencePose, BodySite site, out Vector3 point)
+        {
+            point = Vector3.zero;
+            if (IsSiteHeld(site)) return false;
+            var source = registry.FindBySite(site, space);
+            if (source == null || !source.TryGetPose(out var pose)) return false;
+            point = NeutralPoseCalibrator.ToReferenceLocal(referencePose, pose).position;
+            return true;
+        }
+
+        /// <summary>
+        /// すねの振りで測った前の向きを保存し、同じ基準を使うすべての追加肢に使う。前の前の向きからの角度（度。前になければ −1）を返す。
+        /// </summary>
+        public float ApplyMeasuredForward(string referenceId, Vector3 forward, string participantId, string detail)
+        {
+            float change = -1f;
+            if (bindings != null && bindings.TryGetForward(referenceId, out var previous)) change = Vector3.Angle(previous, forward);
+            string measuredAt = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            if (bindings != null) bindings.SaveForward(referenceId, forward, ForwardCalibration.ShinSwing, participantId, measuredAt);
+            foreach (var channel in channels)
+                if (channel.ReferenceId == referenceId) channel.UseForward(forward, "すねの振りで測定", "すねの振りで測った前の向きを使っています");
+            string text = $"すねの振りで前の向きを測りました（{detail}" + (change >= 0f ? $"、前の向きから {change:F0}°）" : "）");
+            Debug.Log($"[ExtraLimb] {text}。体の前＝基準の座標で {forward.ToString("F2")}");
+            Raise(SessionEventTypes.Forward, "session", referenceId, "", $"{forward.x:F4} {forward.y:F4} {forward.z:F4}", text);
+            return change;
         }
 
         /// <summary>前の向きが前回の Re-center からこれ（度）以上変わったら知らせる。</summary>
@@ -762,11 +975,29 @@ namespace ExtraLimb.Experiment
             if (changed) Revise(SessionEventTypes.Body);
         }
 
-        /// <summary>次の計算で、動かしているすべての追加肢の今の姿勢を変位0にする。</summary>
+        /// <summary>
+        /// 次の計算で、動かしているすべての追加肢の今の姿勢を変位0にする。
+        /// 実験者・参加者の Re-center では、アバターもその姿勢で座り直す（SelfAvatarRig.Seat。2026-12-03）。
+        /// 課題の開始の自動の Re-center では座り直さない（同じブロックの条件で追加肢の付け根が動かないように。ブロックの最初は ConditionRunner が座り直す）。
+        /// </summary>
         public void RequestRecenter()
         {
+            if (origin != ChangeOrigins.TrialStart && origin != ChangeOrigins.System && origin != ChangeOrigins.Replay) SeatAvatar();
             foreach (var channel in channels) channel.RequestRecenter();
             Raise(SessionEventTypes.RecenterRequest, TwoLimbs ? "both" : Primary?.Subject, message: "Re-center を頼みました");
+        }
+
+        /// <summary>参加者のアバター（なければ null）。</summary>
+        public SelfAvatarRig Avatar => avatar;
+
+        /// <summary>アバターを今の頭の位置と向きで座り直させる（座った姿勢のとき。次に体を解くときから効く）。</summary>
+        public void SeatAvatar()
+        {
+            if (avatar == null || !avatar.Seated || !avatar.Seat()) return;
+            string pelvis = avatar.TryGetSeatPelvis(out var pose)
+                ? $"{Number(pose.position.x * 100f)} {Number(pose.position.y * 100f)} {Number(pose.position.z * 100f)}"
+                : "";
+            Raise(SessionEventTypes.Body, "session", "seat_pelvis_cm", "", pelvis, $"アバターを今の頭の位置で座り直させました（腰 {pelvis} cm）");
         }
 
         /// <summary>次の計算で、選んでいる追加肢の入力の変位の水平成分を「前」として記録する。</summary>
@@ -846,6 +1077,9 @@ namespace ExtraLimb.Experiment
                     neutralRotation = neutral.rotation,
                     hasForward = pipeline.BodyFrame.HasForward,
                     forward = pipeline.BodyFrame.HasForward ? pipeline.BodyFrame.Forward : Vector3.zero,
+                    hasKneeSegment = pipeline.KneeExtension.HasNeutral,
+                    kneeSegment = pipeline.KneeExtension.NeutralSegment,
+                    axisGains = pipeline.AxisGains,
                 };
             }
             return snapshot;
