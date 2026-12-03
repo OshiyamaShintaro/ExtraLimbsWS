@@ -156,15 +156,19 @@ namespace ExtraLimb.Tracking
             return taken;
         }
 
-        /// <summary>その基準での体の前の向きを保存する。</summary>
-        public void SaveForward(string referenceId, Vector3 forward)
+        /// <summary>その基準での体の前の向きを保存する（source などは ForwardCalibration を参照）。</summary>
+        public void SaveForward(string referenceId, Vector3 forward, string source = "", string participantId = "", string measuredAt = "")
         {
             if (string.IsNullOrEmpty(referenceId) || forward.sqrMagnitude < 1e-12f) return;
-            Profile.SetForward(referenceId, forward);
+            Profile.SetForward(referenceId, forward, source, participantId, measuredAt);
             Save();
         }
 
         public bool TryGetForward(string referenceId, out Vector3 forward) => Profile.TryGetForward(referenceId, out forward);
+
+        /// <summary>その基準の前の向きの記録（求め方・参加者・日時も）。</summary>
+        public bool TryGetForwardCalibration(string referenceId, out ForwardCalibration calibration) =>
+            Profile.TryGetForwardCalibration(referenceId, out calibration);
 
         /// <summary>割り当てを登録済みのトラッカーに書き込む。</summary>
         public void ApplyAll()

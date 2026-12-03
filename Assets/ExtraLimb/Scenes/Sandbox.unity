@@ -644,7 +644,7 @@ MonoBehaviour:
   minSideSeparationCm: 15
   showTargetMarker: 1
   useRangeCalibration: 1
-  reachFraction: 0.9
+  reachFraction: 0.8
   restOutsideMargin: 0.05
 --- !u!4 &918290515
 Transform:
@@ -1254,6 +1254,7 @@ MonoBehaviour:
   heightOffset: -0.08
   size: {x: 0.56, y: 0.14}
   resolution: {x: 1024, y: 256}
+  maxHeight: 0.28
   fontSize: 110
   charactersAtFullSize: 8.5
   defaultSeconds: 2.5

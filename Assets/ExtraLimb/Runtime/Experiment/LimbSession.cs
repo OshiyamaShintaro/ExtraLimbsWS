@@ -64,10 +64,11 @@ namespace ExtraLimb.Experiment
         [Tooltip("振ってからこの秒数の間、割り当てのボタンを出す")]
         [SerializeField] float recentMotionSeconds = 4f;
 
-        [Header("前を記録")]
+        [Header("前の向き")]
         [Tooltip("前を記録するのに必要な、水平の変位（cm）")]
         [SerializeField] float minForwardGestureCm = 5f;
-        [Tooltip("Re-center のときに、左右の同じ部位のトラッカーを結ぶ線から前の向きを求める（2026-11-13）。組がなければ保存した前の向きのまま")]
+        [Tooltip("Re-center のときに、左右の同じ部位のトラッカーを結ぶ線から前の向きを求める（2026-11-13）。組がなければ保存した前の向きのまま。" +
+                 "すねの振りで前を測ってあれば（可動域の測定の始め。2026-12-03）、そちらを使い、左右の組は付け間違いの確認にだけ使う")]
         [SerializeField] bool autoForwardFromSides = true;
         [Tooltip("左右のトラッカーの水平の間隔がこれ（cm）より短ければ、その組は使わない")]
         [SerializeField] float minSideSeparationCm = 15f;
@@ -77,12 +78,15 @@ namespace ExtraLimb.Experiment
         [SerializeField] bool showTargetMarker = true;
 
         [Header("可動域のキャリブレーション（2026-12-02）")]
-        [Tooltip("参加者ごとに入力の部位の可動域を測り、可動域の reachFraction 倍で指先が一番外のターゲットに届くように、軸ごと・向きごとのゲインを決める。" +
+        [Tooltip("参加者ごとに入力の部位の可動域を測り、可動域の真ん中の reachFraction の中で指先がすべてのターゲットに届くように、軸ごと・向きごとのゲインを決める。" +
                  "オフなら今までどおり共通の位置ゲイン")]
         [SerializeField] bool useRangeCalibration;
-        [Tooltip("可動域のこの割合まで動かしたとき、指先（触れる球の中心）が一番外のターゲットの中心に届くようにする")]
+        [Tooltip("可動域のうち、ターゲットの範囲に使う割合。残りを両端に同じだけ余裕として残す（既定 0.8 = 片側 10%、両側で 20%。2026-12-03）。" +
+                 "どの軸も、端の姿勢より可動域の幅の (1 − この値)/2 手前で、指先（触れる球の中心）が一番外のターゲットの中心に届く。" +
+                 "楽な姿勢が端になる軸（足首・膝）では、楽な姿勢の側も同じだけ余裕を持たせる（足を床へ下ろしきらなくても一番下のターゲットに届く）")]
         [SerializeField, Range(0.1f, 1f)] float reachFraction = RangeGains.DefaultReachFraction;
-        [Tooltip("楽な姿勢が可動域の端になる軸（足首・膝の上下と前後）で、休めの手先をターゲットの範囲の端より外に出す量（範囲の幅に対する比）")]
+        [Tooltip("楽な姿勢が可動域の端になる軸で、休めの手先をターゲットの範囲の端より外に出す最小の量（範囲の幅に対する比）。" +
+                 "ふつうは楽な姿勢の側の余裕の分で、それより外に出る")]
         [SerializeField, Range(0f, 0.5f)] float restOutsideMargin = RangeGains.DefaultRestOutsideMargin;
 
         static readonly Color[] MarkerColors = { new Color(0.3f, 0.9f, 1f), new Color(1f, 0.45f, 0.85f) };
@@ -188,7 +192,7 @@ namespace ExtraLimb.Experiment
             }
         }
 
-        /// <summary>可動域のこの割合で、指先が一番外のターゲットに届くようにする。</summary>
+        /// <summary>可動域のうち、ターゲットの範囲に使う割合（両端に (1 − この値)/2 ずつ余裕を残す）。</summary>
         public float ReachFraction
         {
             get => reachFraction;
@@ -199,7 +203,7 @@ namespace ExtraLimb.Experiment
             }
         }
 
-        /// <summary>片側の軸で、休めの手先をターゲットの範囲の端より外に出す量（範囲の幅に対する比）。</summary>
+        /// <summary>片側の軸で、休めの手先をターゲットの範囲の端より外に出す最小の量（範囲の幅に対する比）。</summary>
         public float RestOutsideMargin
         {
             get => restOutsideMargin;
@@ -383,7 +387,76 @@ namespace ExtraLimb.Experiment
         // 左右のトラッカーから求めた前の向きを保存する（組が使えなくなったときに使う）
         internal void SaveForward(LimbChannel source)
         {
-            if (bindings != null) bindings.SaveForward(source.ReferenceId, source.Pipeline.BodyFrame.Forward);
+            if (bindings != null) bindings.SaveForward(source.ReferenceId, source.Pipeline.BodyFrame.Forward, ForwardCalibration.Sides);
+        }
+
+        // ---- すねの振りで前の向きを測る（2026-12-03） ----
+
+        /// <summary>
+        /// すねの振りで測った前の向き（その基準のもの）。左右の組や保存した向きより優先し、全部の追加肢・条件で使う。
+        /// </summary>
+        public bool TryGetMeasuredForward(string referenceId, out ForwardCalibration calibration)
+        {
+            calibration = null;
+            return bindings != null && !string.IsNullOrEmpty(referenceId)
+                && bindings.TryGetForwardCalibration(referenceId, out calibration) && calibration.IsMeasured;
+        }
+
+        /// <summary>基準と同じ空間に、前の向きを測るのに使える足首のトラッカーがあるか（トラッカーなしにした部位は除く）。</summary>
+        public bool CanMeasureForward(string referenceId)
+        {
+            if (registry == null || !registry.TryGet(referenceId, out var reference)) return false;
+            foreach (var ankle in new[] { BodySite.RightAnkle, BodySite.LeftAnkle })
+                if (!IsSiteHeld(ankle) && registry.FindBySite(ankle, reference.Space) != null) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// 左右の脚の足首と膝のトラッカーの位置（基準の座標）と、基準の座標の上。追跡できていない・トラッカーなしにした部位は使わない。
+        /// 基準を追跡できなければ false。
+        /// </summary>
+        public bool TrySampleLegs(string referenceId, out LegSample right, out LegSample left, out Vector3 up)
+        {
+            right = left = LegSample.None;
+            up = Vector3.up;
+            if (registry == null || !registry.TryGet(referenceId, out var reference) || !reference.TryGetPose(out var referencePose)) return false;
+            up = Quaternion.Inverse(referencePose.rotation) * Vector3.up;
+            right = SampleLeg(reference.Space, referencePose, BodySite.RightAnkle, BodySite.RightKnee);
+            left = SampleLeg(reference.Space, referencePose, BodySite.LeftAnkle, BodySite.LeftKnee);
+            return true;
+        }
+
+        LegSample SampleLeg(PoseSpace space, Pose referencePose, BodySite ankleSite, BodySite kneeSite)
+        {
+            if (!TrySitePoint(space, referencePose, ankleSite, out var ankle)) return LegSample.None;
+            return TrySitePoint(space, referencePose, kneeSite, out var knee) ? LegSample.WithKnee(ankle, knee) : LegSample.AnkleOnly(ankle);
+        }
+
+        bool TrySitePoint(PoseSpace space, Pose referencePose, BodySite site, out Vector3 point)
+        {
+            point = Vector3.zero;
+            if (IsSiteHeld(site)) return false;
+            var source = registry.FindBySite(site, space);
+            if (source == null || !source.TryGetPose(out var pose)) return false;
+            point = NeutralPoseCalibrator.ToReferenceLocal(referencePose, pose).position;
+            return true;
+        }
+
+        /// <summary>
+        /// すねの振りで測った前の向きを保存し、同じ基準を使うすべての追加肢に使う。前の前の向きからの角度（度。前になければ −1）を返す。
+        /// </summary>
+        public float ApplyMeasuredForward(string referenceId, Vector3 forward, string participantId, string detail)
+        {
+            float change = -1f;
+            if (bindings != null && bindings.TryGetForward(referenceId, out var previous)) change = Vector3.Angle(previous, forward);
+            string measuredAt = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            if (bindings != null) bindings.SaveForward(referenceId, forward, ForwardCalibration.ShinSwing, participantId, measuredAt);
+            foreach (var channel in channels)
+                if (channel.ReferenceId == referenceId) channel.UseForward(forward, "すねの振りで測定", "すねの振りで測った前の向きを使っています");
+            string text = $"すねの振りで前の向きを測りました（{detail}" + (change >= 0f ? $"、前の向きから {change:F0}°）" : "）");
+            Debug.Log($"[ExtraLimb] {text}。体の前＝基準の座標で {forward.ToString("F2")}");
+            Raise(SessionEventTypes.Forward, "session", referenceId, "", $"{forward.x:F4} {forward.y:F4} {forward.z:F4}", text);
+            return change;
         }
 
         /// <summary>前の向きが前回の Re-center からこれ（度）以上変わったら知らせる。</summary>
@@ -902,11 +975,29 @@ namespace ExtraLimb.Experiment
             if (changed) Revise(SessionEventTypes.Body);
         }
 
-        /// <summary>次の計算で、動かしているすべての追加肢の今の姿勢を変位0にする。</summary>
+        /// <summary>
+        /// 次の計算で、動かしているすべての追加肢の今の姿勢を変位0にする。
+        /// 実験者・参加者の Re-center では、アバターもその姿勢で座り直す（SelfAvatarRig.Seat。2026-12-03）。
+        /// 課題の開始の自動の Re-center では座り直さない（同じブロックの条件で追加肢の付け根が動かないように。ブロックの最初は ConditionRunner が座り直す）。
+        /// </summary>
         public void RequestRecenter()
         {
+            if (origin != ChangeOrigins.TrialStart && origin != ChangeOrigins.System && origin != ChangeOrigins.Replay) SeatAvatar();
             foreach (var channel in channels) channel.RequestRecenter();
             Raise(SessionEventTypes.RecenterRequest, TwoLimbs ? "both" : Primary?.Subject, message: "Re-center を頼みました");
+        }
+
+        /// <summary>参加者のアバター（なければ null）。</summary>
+        public SelfAvatarRig Avatar => avatar;
+
+        /// <summary>アバターを今の頭の位置と向きで座り直させる（座った姿勢のとき。次に体を解くときから効く）。</summary>
+        public void SeatAvatar()
+        {
+            if (avatar == null || !avatar.Seated || !avatar.Seat()) return;
+            string pelvis = avatar.TryGetSeatPelvis(out var pose)
+                ? $"{Number(pose.position.x * 100f)} {Number(pose.position.y * 100f)} {Number(pose.position.z * 100f)}"
+                : "";
+            Raise(SessionEventTypes.Body, "session", "seat_pelvis_cm", "", pelvis, $"アバターを今の頭の位置で座り直させました（腰 {pelvis} cm）");
         }
 
         /// <summary>次の計算で、選んでいる追加肢の入力の変位の水平成分を「前」として記録する。</summary>
@@ -986,6 +1077,8 @@ namespace ExtraLimb.Experiment
                     neutralRotation = neutral.rotation,
                     hasForward = pipeline.BodyFrame.HasForward,
                     forward = pipeline.BodyFrame.HasForward ? pipeline.BodyFrame.Forward : Vector3.zero,
+                    hasKneeSegment = pipeline.KneeExtension.HasNeutral,
+                    kneeSegment = pipeline.KneeExtension.NeutralSegment,
                     axisGains = pipeline.AxisGains,
                 };
             }

@@ -6,7 +6,7 @@ namespace ExtraLimb.Core
     /// 入力の姿勢から、追加肢の手先のターゲット（根元の座標）までの計算をまとめたもの。
     /// <code>
     /// Δp, Δq = Re-center時からの変位（基準の座標）
-    ///   → One Euro Filter → 体の軸に直す（並進3つ・回転3つ＝入力の6つの値）
+    ///   → One Euro Filter → 体の軸に直す（並進3つ・回転3つ＝入力の6つの値。足首の姿勢も渡せば、膝の曲げ伸ばしも）
     ///   → マッピングの型（AxisMapping。回転はてこの長さで長さに直す）→ u
     ///   → 位置制御と届く範囲の制限 → p_t
     /// </code>
@@ -21,6 +21,10 @@ namespace ExtraLimb.Core
         public NeutralPoseCalibrator Calibrator { get; } = new NeutralPoseCalibrator();
         public BodyFrameCalibrator BodyFrame { get; } = new BodyFrameCalibrator();
         public PoseFilter Filter { get; } = new PoseFilter();
+
+        /// <summary>膝の曲げ伸ばし（膝と足首のトラッカーの2点で測る。2026-12-03）。足首の姿勢を渡したときだけ使う。</summary>
+        public KneeExtensionEstimator KneeExtension { get; } = new KneeExtensionEstimator();
+
         public IControlLaw Law { get; private set; }
 
         /// <summary>重力の上向き（入力の空間の座標）。SteamVR（Raw）・Quest・仮想トラッカーはどれも +Y。</summary>
@@ -77,6 +81,7 @@ namespace ExtraLimb.Core
             Config = config ?? new LimbRuntimeConfig();
             Law = ControlLaws.Create(Config.mode);
             Filter.Configure(Config.filter);
+            KneeExtension.Configure(Config.filter);
         }
 
         /// <summary>
@@ -87,6 +92,7 @@ namespace ExtraLimb.Core
         {
             Config = config ?? new LimbRuntimeConfig();
             Filter.Configure(Config.filter);
+            KneeExtension.Configure(Config.filter);
             if (Law.Mode == Config.mode) return;
             Law = ControlLaws.Create(Config.mode);
             Law.Workspace = workspace;
@@ -100,12 +106,17 @@ namespace ExtraLimb.Core
             Law.Reset(basePosition);
         }
 
-        /// <summary>今の姿勢を変位0にし、上の向きを測り直し、ターゲットを基準位置に戻す。</summary>
-        public void Recenter(Pose reference, Pose input)
+        /// <summary>
+        /// 今の姿勢を変位0にし、上の向きを測り直し、ターゲットを基準位置に戻す。
+        /// ankle（入力の膝と同じ側の足首の姿勢）を渡すと、膝の曲げ伸ばしもこの姿勢を 0 にする。渡さなければ膝の曲げ伸ばしは測らない。
+        /// </summary>
+        public void Recenter(Pose reference, Pose input, Pose? ankle = null)
         {
             Calibrator.Recenter(reference, input);
             BodyFrame.SetUp(reference.rotation, WorldUp);
             Filter.Reset();
+            if (ankle.HasValue) KneeExtension.Recenter(KneeExtensionEstimator.Segment(reference, input, ankle.Value));
+            else KneeExtension.Clear();
             Law.Reset(BasePosition);
             LastDelta = PoseDelta.Zero;
             LastDisplacement = Vector3.zero;
@@ -123,27 +134,44 @@ namespace ExtraLimb.Core
         }
 
         /// <summary>トラッキングが切れて戻ったときなど、フィルタの内部状態だけを消す。</summary>
-        public void ResetFilter() => Filter.Reset();
+        public void ResetFilter()
+        {
+            Filter.Reset();
+            KneeExtension.ResetFilter();
+        }
 
         /// <summary>
         /// 変位を体の軸の6つの値にする。回転は、Re-center時の入力の向きを基準にした Δq を基準の座標の回転ベクトルに直してから、体の軸で表す。
         /// そのため、トラッカーの付け方（向き）によらず「前へ傾ける」「右へひねる」の向きがそろう。
         /// </summary>
-        public InputChannels ToChannels(PoseDelta delta)
+        public InputChannels ToChannels(PoseDelta delta, float kneeExtension = 0f)
         {
             var translation = BodyFrame.ToBody(delta.position);
             var rotationInReference = Calibrator.NeutralLocalPose.rotation * InputChannels.RotationVector(delta.rotation);
-            return new InputChannels(translation, BodyFrame.ToBody(rotationInReference));
+            return new InputChannels(translation, BodyFrame.ToBody(rotationInReference), kneeExtension);
         }
 
-        /// <summary>1フレーム進めて、ターゲット p_t（根元の座標）を返す。Re-center前なら、今の姿勢でRe-centerする。</summary>
-        public Vector3 Step(Pose reference, Pose input, float dt)
+        /// <summary>Re-center 時からの入力の回転 Δq（入力の局所軸まわり）を、基準の座標の回転に直す。</summary>
+        public Quaternion RotationInReference(Quaternion deltaRotation)
         {
-            if (!Calibrator.IsCalibrated) Recenter(reference, input);
+            var neutral = Calibrator.NeutralLocalPose.rotation;
+            return neutral * deltaRotation * Quaternion.Inverse(neutral);
+        }
+
+        /// <summary>
+        /// 1フレーム進めて、ターゲット p_t（根元の座標）を返す。Re-center前なら、今の姿勢でRe-centerする。
+        /// ankle（入力の膝と同じ側の足首の姿勢）を渡すと、膝の曲げ伸ばしも求める（Re-center 時にも渡してあること）。
+        /// </summary>
+        public Vector3 Step(Pose reference, Pose input, float dt, Pose? ankle = null)
+        {
+            if (!Calibrator.IsCalibrated) Recenter(reference, input, ankle);
 
             LastDelta = Calibrator.Compute(reference, input);
             var filtered = dt > 0f ? Filter.Filter(LastDelta, dt) : LastDelta;
-            LastChannels = ToChannels(filtered);
+            float kneeExtension = ankle.HasValue
+                ? KneeExtension.Step(KneeExtensionEstimator.Segment(reference, input, ankle.Value), RotationInReference(filtered.rotation), BodyFrame, dt)
+                : 0f;
+            LastChannels = ToChannels(filtered, kneeExtension);
             LastDisplacement = Config.axisMapping.Apply(LastChannels);
             return Law.Step(new ControlInput(LastDisplacement), ControlParams.From(Config).WithAxisGains(AxisGains), dt);
         }

@@ -89,6 +89,17 @@ namespace ExtraLimb.Core
             }
         }
 
+        /// <summary>膝と同じ側の足首（膝でなければ Unknown）。膝の曲げ伸ばしを測るのに使う。</summary>
+        public static BodySite AnkleBelow(BodySite knee)
+        {
+            switch (knee)
+            {
+                case BodySite.RightKnee: return BodySite.RightAnkle;
+                case BodySite.LeftKnee: return BodySite.LeftAnkle;
+                default: return BodySite.Unknown;
+            }
+        }
+
         /// <summary>左右のある部位を、left なら左、そうでなければ右の部位にする（左右のない部位はそのまま）。</summary>
         public static BodySite OnSide(BodySite site, bool left)
         {

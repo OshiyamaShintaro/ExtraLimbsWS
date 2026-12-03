@@ -26,6 +26,34 @@ namespace ExtraLimb.Core
         }
     }
 
+    /// <summary>その姿勢を測るマッピングの型（2026-12-03）。</summary>
+    public enum RangePoseCondition
+    {
+        /// <summary>どの型でも測る。</summary>
+        Always = 0,
+
+        /// <summary>手先の前後が入力の並進（前へ動かすなど）の型だけ。</summary>
+        ForwardByTranslation = 1,
+
+        /// <summary>手先の前後が入力の角度（すねの傾き、膝の曲げ伸ばしなど）の型だけ。</summary>
+        ForwardByRotation = 2,
+    }
+
+    /// <summary>
+    /// 可動域の姿勢を、すねの振りで前の向きを測る姿勢としても使うか（2026-12-03）。足首・膝では、楽な姿勢（座って足を床につける）が
+    /// 「膝を曲げて座る」、膝を伸ばす姿勢が「膝を伸ばす」を兼ねる（膝の曲げ伸ばしを2回しない）。
+    /// </summary>
+    public enum ForwardPoseRole
+    {
+        None = 0,
+
+        /// <summary>膝を曲げて座る（足首の位置を覚える）。</summary>
+        Bent = 1,
+
+        /// <summary>膝を伸ばす（ここで前の向きを求めてから、可動域の値を記録する）。</summary>
+        Extended = 2,
+    }
+
     /// <summary>可動域を測る姿勢の1つ。</summary>
     public sealed class RangePose
     {
@@ -44,20 +72,58 @@ namespace ExtraLimb.Core
         /// <summary>この姿勢で決める端。</summary>
         public readonly RangeEndEffect[] ends;
 
+        /// <summary>この姿勢を測る型。</summary>
+        public readonly RangePoseCondition condition;
+
+        /// <summary>すねの振りで前の向きを測る姿勢を兼ねるか。</summary>
+        public readonly ForwardPoseRole forwardRole;
+
         public RangePose(string id, string name, string prompt, bool neutral, params RangeEndEffect[] ends)
+            : this(id, name, prompt, neutral, RangePoseCondition.Always, ForwardPoseRole.None, ends)
+        {
+        }
+
+        public RangePose(string id, string name, string prompt, bool neutral, RangePoseCondition condition, params RangeEndEffect[] ends)
+            : this(id, name, prompt, neutral, condition, ForwardPoseRole.None, ends)
+        {
+        }
+
+        public RangePose(string id, string name, string prompt, bool neutral, RangePoseCondition condition, ForwardPoseRole forwardRole,
+            params RangeEndEffect[] ends)
         {
             this.id = id;
             this.name = name;
             this.prompt = prompt;
             this.neutral = neutral;
+            this.condition = condition;
+            this.forwardRole = forwardRole;
             this.ends = ends ?? Array.Empty<RangeEndEffect>();
+        }
+
+        /// <summary>前の向きを測るためだけの姿勢か（可動域の端を決めない。前の向きを測るときだけ行う）。</summary>
+        public bool ForwardOnly => !neutral && ends.Length == 0;
+
+        /// <summary>その型でこの姿勢を測るか。</summary>
+        public bool AppliesTo(AxisMapping mapping)
+        {
+            bool forwardByRotation = mapping.forward.channel.IsRotation();
+            switch (condition)
+            {
+                case RangePoseCondition.ForwardByTranslation: return !forwardByRotation;
+                case RangePoseCondition.ForwardByRotation: return forwardByRotation;
+                default: return true;
+            }
         }
     }
 
     /// <summary>
     /// 部位ごとの可動域を測る姿勢の並び（2026-12-02）。右の部位で書く（左の部位で動かす左の追加肢は、右で測った値を鏡に写して使う）。
     /// 楽な姿勢（1つ目）がどちらかの端になる軸は「片側」で、手先の休めの位置をターゲットの範囲の端より少し外にずらす（RangeGains）。
+    /// 足首・膝の左右は、正面（楽な姿勢）を左の端、足を床につけたまま脚を横（右）へ45°くらい開いた姿勢を右の端とする片側の軸
+    /// （2026-12-03。左へ振る姿勢は測らない。案内は足首も膝も同じ）。
     /// 肘は測らない（今のゲインのまま）。肩の x（上体のひねり）も測らない。
+    /// 足首・膝は、楽な姿勢と膝を伸ばす姿勢で、すねの振りによる前の向きも測る（ForwardPoseRole。2026-12-03）。
+    /// 前の向きを決めてから残りの姿勢を記録するので、膝を伸ばす姿勢は楽な姿勢のすぐ後に置く。
     /// </summary>
     public static class RangeRecipes
     {
@@ -65,27 +131,34 @@ namespace ExtraLimb.Core
 
         static readonly RangePose[] Ankle =
         {
-            new RangePose("ankle_down", "足を下ろす（楽な姿勢）", "楽に座り、足を床に下ろしてください", true,
-                new RangeEndEffect(Y, RangeEnd.Low), new RangeEndEffect(Z, RangeEnd.Low)),
+            new RangePose("ankle_down", "足を下ろす（楽な姿勢）", "楽に座り、足先を正面に向けて、足を床に下ろしてください", true,
+                RangePoseCondition.Always, ForwardPoseRole.Bent,
+                new RangeEndEffect(X, RangeEnd.Low), new RangeEndEffect(Y, RangeEnd.Low), new RangeEndEffect(Z, RangeEnd.Low)),
             new RangePose("ankle_extend", "足を伸ばす", "膝を伸ばして、足を前へ伸ばしてください", false,
+                RangePoseCondition.Always, ForwardPoseRole.Extended,
                 new RangeEndEffect(Y, RangeEnd.High), new RangeEndEffect(Z, RangeEnd.High)),
-            new RangePose("ankle_left", "左へ45°", "足を下ろしたまま、足先を左へ45°くらい振ってください", false,
-                new RangeEndEffect(X, RangeEnd.Low)),
-            new RangePose("ankle_right", "右へ45°", "足を下ろしたまま、足先を右へ45°くらい振ってください", false,
+            new RangePose("ankle_right", "横へ45°開く", "足を床につけたまま、脚を横へ45°くらい開いてください", false,
                 new RangeEndEffect(X, RangeEnd.High)),
         };
 
         static readonly RangePose[] Knee =
         {
-            new RangePose("knee_down", "足裏を床につける（楽な姿勢）", "楽に座り、足の裏を床につけてください", true,
-                new RangeEndEffect(Y, RangeEnd.Low), new RangeEndEffect(Z, RangeEnd.Low)),
+            new RangePose("knee_down", "足裏を床につける（楽な姿勢）", "楽に座り、膝を正面に向けて、足の裏を床につけてください", true,
+                RangePoseCondition.Always, ForwardPoseRole.Bent,
+                new RangeEndEffect(X, RangeEnd.Low), new RangeEndEffect(Y, RangeEnd.Low), new RangeEndEffect(Z, RangeEnd.Low)),
+            // 前後は型で測る姿勢を変える（2026-12-03）。並進の型（トラッカーを腿に付ける）では、膝を伸ばしても腿は動かず
+            // 2 cm に届かないので、膝そのものを前へ出す。曲げ伸ばしの型（膝と足首の2点）・すねを振る型（トラッカーをすねに付ける）は膝を伸ばす。
+            // 並進の型でも、前の向きを測るときは膝を伸ばしてもらう（可動域の端は決めない）
+            new RangePose("knee_extend_front", "膝を伸ばす（前の向き）", "膝を伸ばして、足を前へ伸ばしてください", false,
+                RangePoseCondition.ForwardByTranslation, ForwardPoseRole.Extended),
+            new RangePose("knee_extend", "膝を伸ばす", "膝を伸ばして、足を前へ伸ばしてください", false,
+                RangePoseCondition.ForwardByRotation, ForwardPoseRole.Extended,
+                new RangeEndEffect(Z, RangeEnd.High)),
+            new RangePose("knee_forward", "膝を前へ出す", "足を床につけたまま、膝を前へ出してください", false, RangePoseCondition.ForwardByTranslation,
+                new RangeEndEffect(Z, RangeEnd.High)),
             new RangePose("knee_raise", "膝を30°くらい上げる", "膝を30°くらい持ち上げてください", false,
                 new RangeEndEffect(Y, RangeEnd.High)),
-            new RangePose("knee_extend", "膝を伸ばす", "膝を伸ばして、足を前へ伸ばしてください", false,
-                new RangeEndEffect(Z, RangeEnd.High)),
-            new RangePose("knee_left", "左へ45°", "足を床につけたまま、膝を左へ45°くらい倒してください", false,
-                new RangeEndEffect(X, RangeEnd.Low)),
-            new RangePose("knee_right", "右へ45°", "足を床につけたまま、膝を右へ45°くらい倒してください", false,
+            new RangePose("knee_right", "横へ45°開く", "足を床につけたまま、脚を横へ45°くらい開いてください", false,
                 new RangeEndEffect(X, RangeEnd.High)),
         };
 
@@ -102,7 +175,10 @@ namespace ExtraLimb.Core
                 new RangeEndEffect(Z, RangeEnd.Low)),
         };
 
-        /// <summary>部位の姿勢の並び（左の部位は右と同じ）。測らない部位は空。</summary>
+        /// <summary>
+        /// 部位の姿勢の並び（左の部位は右と同じ）。測らない部位は空。型によって測る姿勢（RangePose.condition）も、
+        /// 前の向きを測るためだけの姿勢（RangePose.ForwardOnly）も、すべて含む。
+        /// </summary>
         public static IReadOnlyList<RangePose> For(BodySite site)
         {
             switch (BodySites.OnSide(site, left: false))
@@ -114,8 +190,38 @@ namespace ExtraLimb.Core
             }
         }
 
+        /// <summary>
+        /// その型で測る、部位の姿勢の並び（膝の前後は、並進の型なら「膝を前へ出す」、曲げ伸ばし・すねを振る型なら「膝を伸ばす」）。
+        /// 前の向きを測るためだけの姿勢は含まない（可動域の計算・検証の並び）。
+        /// </summary>
+        public static IReadOnlyList<RangePose> For(BodySite site, AxisMapping mapping) => For(site, mapping, false);
+
+        /// <summary>
+        /// その型で測る姿勢の並び。withForward が true なら、すねの振りで前の向きも測る並び
+        /// （前の向きを測るためだけの姿勢も含む。並進の型の膝では「膝を伸ばす（前の向き）」）。
+        /// </summary>
+        public static IReadOnlyList<RangePose> For(BodySite site, AxisMapping mapping, bool withForward)
+        {
+            var all = For(site);
+            var list = new List<RangePose>(all.Count);
+            foreach (var pose in all)
+                if (pose.AppliesTo(mapping) && (withForward || !pose.ForwardOnly)) list.Add(pose);
+            return list;
+        }
+
         /// <summary>その部位の可動域を測るか。</summary>
         public static bool Has(BodySite site) => For(site).Count > 0;
+
+        /// <summary>
+        /// その部位の可動域の姿勢で、すねの振りによる前の向きも測るか（足首・膝：楽な姿勢が「膝を曲げて座る」を兼ねる）。
+        /// false なら、前の向きは可動域の姿勢の前に別に測る（肩）。
+        /// </summary>
+        public static bool SharesForward(BodySite site)
+        {
+            foreach (var pose in For(site))
+                if (pose.forwardRole == ForwardPoseRole.Bent) return true;
+            return false;
+        }
     }
 
     /// <summary>1つの姿勢で記録した入力の6つの値（体の軸、Re-center からの変位）。</summary>
@@ -130,6 +236,9 @@ namespace ExtraLimb.Core
         /// <summary>回転ベクトル（rad、体の軸）。</summary>
         public Vector3 rotation;
 
+        /// <summary>膝の曲げ伸ばし（rad。膝と足首のトラッカーで測ったときだけ。2026-12-03）。</summary>
+        public float kneeExtension;
+
         public RangePoseRecord() { }
 
         public RangePoseRecord(string poseId, InputChannels channels)
@@ -137,9 +246,10 @@ namespace ExtraLimb.Core
             this.poseId = poseId;
             translation = channels.translation;
             rotation = channels.rotation;
+            kneeExtension = channels.kneeExtension;
         }
 
-        public InputChannels Channels => new InputChannels(translation, rotation);
+        public InputChannels Channels => new InputChannels(translation, rotation, kneeExtension);
     }
 
     /// <summary>
@@ -202,12 +312,13 @@ namespace ExtraLimb.Core
         /// <summary>
         /// 入力の6つの値を左右の鏡に写す（右の部位の動きを、左の同じ部位の左右対称な動きにする）。
         /// 並進は右（x）が逆、回転ベクトル（軸性ベクトル）は x 成分（前へ傾ける）がそのままで、y（ひねり）・z（横へ傾ける）が逆になる。
+        /// 膝の曲げ伸ばしはそのまま。
         /// </summary>
         public static InputChannels Mirror(InputChannels channels)
         {
             var t = channels.translation;
             var r = channels.rotation;
-            return new InputChannels(new Vector3(-t.x, t.y, t.z), new Vector3(r.x, -r.y, -r.z));
+            return new InputChannels(new Vector3(-t.x, t.y, t.z), new Vector3(r.x, -r.y, -r.z), channels.kneeExtension);
         }
 
         /// <summary>
@@ -220,7 +331,8 @@ namespace ExtraLimb.Core
             if (range == null) return axes;
             var hasLow = new bool[3];
             var hasHigh = new bool[3];
-            foreach (var pose in RangeRecipes.For(range.site))
+            // 型で測らない姿勢の記録（型を変える前に測ったもの）は使わない
+            foreach (var pose in RangeRecipes.For(range.site, mapping))
             {
                 Vector3 u;
                 if (pose.neutral)
@@ -274,7 +386,7 @@ namespace ExtraLimb.Core
             }
             var problems = new List<string>();
             var axes = Axes(range, mapping, false);
-            foreach (var pose in RangeRecipes.For(range.site))
+            foreach (var pose in RangeRecipes.For(range.site, mapping))
                 if (!pose.neutral && range.Find(pose.id) == null) problems.Add($"「{pose.name}」をまだ記録していません");
             for (int axis = 0; axis < 3; axis++)
             {
@@ -347,10 +459,16 @@ namespace ExtraLimb.Core
         /// <summary>記録した姿勢の値（姿勢の順）。</summary>
         public IReadOnlyList<RangePoseRecord> Records => records;
 
-        /// <summary>始める。測らない部位なら false。</summary>
-        public bool Begin(BodySite site)
+        /// <summary>始める（並進の型として）。測らない部位なら false。</summary>
+        public bool Begin(BodySite site) => Begin(site, AxisMapping.Identity);
+
+        /// <summary>
+        /// 始める。mapping は右の追加肢のマッピングの型（型で測る姿勢が変わる）。withForward なら、すねの振りで前の向きも測る並び
+        /// （RangeRecipes.For）。測らない部位なら false。
+        /// </summary>
+        public bool Begin(BodySite site, AxisMapping mapping, bool withForward = false)
         {
-            var list = RangeRecipes.For(site);
+            var list = RangeRecipes.For(site, mapping, withForward);
             if (list.Count == 0) return false;
             Site = BodySites.OnSide(site, left: false);
             poses = list;

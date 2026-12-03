@@ -12,10 +12,10 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 0d164e0004f3405418cd7040e3fa5745, type: 3}
   m_Name: ReachLayout_TwoRows
   m_EditorClassIdentifier: ExtraLimb.Experiment::ExtraLimb.Experiment.TaskLayout
-  forwardRatio: 0.17
-  upRatio: 0.06
+  forwardRatio: 0.143
+  upRatio: -0.131
   rightRatio: 0
-  radiusRatio: 0.222
+  radiusRatio: 0.18
   targetCount: 8
   targetRadius: 0.03
   rowCount: 2

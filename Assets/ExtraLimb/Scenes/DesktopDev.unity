@@ -917,7 +917,7 @@ MonoBehaviour:
   minSideSeparationCm: 15
   showTargetMarker: 1
   useRangeCalibration: 1
-  reachFraction: 0.9
+  reachFraction: 0.8
   restOutsideMargin: 0.05
 --- !u!4 &1782451044
 Transform:

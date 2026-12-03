@@ -49,6 +49,8 @@ namespace ExtraLimb.Limb
 
         [Header("根元の座標（x は外向きが正、m）")]
         [SerializeField] LimbFrameBone frameBone = LimbFrameBone.AttachBone;
+        [Tooltip("付け根を与えていないときの根元の向きを水平にそろえる（骨の傾きは使わない。付け根を与えたときは AttachPointRegistry の設定に従う）")]
+        [SerializeField] bool levelFrame = true;
         [Tooltip("手首の既定位置（制御則の基準位置 p_b）")]
         [SerializeField] Vector3 restHandPosition = new Vector3(0.12f, -0.06f, 0.30f);
         [Tooltip("肘を向けたい点")]
@@ -148,7 +150,9 @@ namespace ExtraLimb.Limb
             get
             {
                 if (!initialized) return new Pose(transform.position, transform.rotation);
-                return new Pose(upperArm.position, mounted ? mountFrameRotation : frameSource.rotation * frameOffset);
+                if (mounted) return new Pose(upperArm.position, mountFrameRotation);
+                var rotation = frameSource.rotation * frameOffset;
+                return new Pose(upperArm.position, levelFrame ? FrameLeveling.Level(rotation, Vector3.up) : rotation);
             }
         }
 

@@ -55,7 +55,7 @@ namespace ExtraLimb.Experiment
         static readonly string[] LimbColumns =
         {
             "active", "valid",
-            "move_r", "move_u", "move_f", "tilt_f", "tilt_r", "twist_r",
+            "move_r", "move_u", "move_f", "tilt_f", "tilt_r", "twist_r", "extend_knee",
             "u_r", "u_u", "u_f",
             "target_x", "target_y", "target_z",
             "hand_x", "hand_y", "hand_z",
@@ -68,7 +68,7 @@ namespace ExtraLimb.Experiment
         const string Notes =
             "time＝記録の開始からの秒、unix_ms＝UNIX時刻（ミリ秒）、dt＝前のフレームからの秒、rev＝設定の版（config_history.jsonl の revision）。" +
             "r_＝右の追加肢、l_＝左の追加肢。active＝動かしているか、valid＝入力と基準を追跡できているか。" +
-            "move_r/u/f＝入力の部位の移動（m、体の右・上・前）、tilt_f/tilt_r/twist_r＝前へ傾ける・右へ傾ける・右へひねる（rad）。いずれも Re-center 時を0、フィルタ後。" +
+            "move_r/u/f＝入力の部位の移動（m、体の右・上・前）、tilt_f/tilt_r/twist_r＝前へ傾ける・右へ傾ける・右へひねる（rad）、extend_knee＝膝を伸ばす（rad、膝と足首のトラッカーの2点で測る型のときだけ。ほかは0）。いずれも Re-center 時を0、フィルタ後。" +
             "u_r/u/f＝マッピングの型を通した入力（m、体の軸）。target＝IKターゲット、hand＝手先（指先）の位置（ワールド＝Questの空間、m）。" +
             "edge＝手先が届く範囲の端、trigger＝把持トリガーの押し込み量、grasp＝掴む操作中か、held＝掴んでいる物。" +
             "hand_l/hand_r＝本来の左手・右手（grip＝グリップの押し込み量）。" +

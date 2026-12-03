@@ -11,7 +11,7 @@ namespace ExtraLimb.Experiment
         /// <summary>対象：right / left（追加肢）、both（両方）、hand_left / hand_right（本来の手）、session、トラッカーの部位など。</summary>
         public readonly string subject;
 
-        /// <summary>何で起きたか（ChangeOrigins）：panel、key:F1、api、system、trigger など。</summary>
+        /// <summary>何で起きたか（ChangeOrigins）：panel、key:F1、button:A、api、system、trigger など。</summary>
         public readonly string origin;
 
         public readonly string key;
@@ -61,6 +61,9 @@ namespace ExtraLimb.Experiment
 
         /// <summary>前を記録できなかった（動きが小さい）。</summary>
         public const string ForwardFailed = "forward_failed";
+
+        /// <summary>すねの振りで前の向きを測る手順（key＝start / pose / failed / back / cancel。2026-12-03）。測れたら Forward。</summary>
+        public const string ForwardCalibration = "forward_calibration";
 
         /// <summary>入力・基準のソースが変わった（key＝input / reference）。</summary>
         public const string Sources = "sources";
@@ -200,5 +203,8 @@ namespace ExtraLimb.Experiment
 
         /// <summary>実験者のキー（例：key:F1、key:Ctrl+2）。</summary>
         public static string Key(string name) => "key:" + name;
+
+        /// <summary>コントローラーのボタン（例：button:A。2026-12-03）。</summary>
+        public static string Button(string name) => "button:" + name;
     }
 }

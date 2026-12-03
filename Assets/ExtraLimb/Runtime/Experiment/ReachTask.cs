@@ -13,8 +13,10 @@ namespace ExtraLimb.Experiment
     /// <item>前半（追加肢だけ）：ターゲットは追加肢の指先にだけ反応する。本来の手で触れても数えない（回数は記録する）。</item>
     /// <item>後半（本来の腕も使う）：追加肢と本来の両手のどれで触れても数え、どれで触れたかを記録する。</item>
     /// <item>点灯する順は、参加者ID・条件・何回目か・区間から決まる乱数（StableRandom）。同じ位置は続けない。</item>
-    /// <item>円は、最初に実験者が Re-center したとき（Space・パネル）に、そのときの胸の位置と向き・身長・肩幅から置く。
-    /// 生やす位置や入力部位を変えても動かさない。休憩で座り直したら、パネルの「円を置き直す」で置き直す。身長・肩幅を変えたときも置き直す。</item>
+    /// <item>円は、実験者が Re-center したとき（Space・A ボタン・パネル）に、そのときの目（HMD）の位置と向き・身長・肩幅から置く
+    /// （2026-12-03 に基準を胸から目に変えた。アバターの姿勢で円が動かないように）（2026-12-03 から、
+    /// 最初の1回だけでなく Re-center のたびに置き直す。課題の途中と、課題の開始の自動の Re-center では置き直さない）。
+    /// 生やす位置や入力部位を変えても動かさない。パネルの「円を置き直す」、ブロックの最初の開始、身長・肩幅を変えたときも置き直す。</item>
     /// <item>記録：ターゲット1個に1行を reach.csv に書く（触れた・時間切れ・中止）。円の位置は events.csv の reach_ring（置いたときと、記録を始め直したとき）。</item>
     /// <item>奥行きの列（2026-12-02）：TaskLayout.rowCount が 2 なら、手前と奥の2列（列ごとに同じ数）から点灯する。reach.csv の row が列（1＝手前）、position は列の中の番号。</item>
     /// <item>ターゲットの時間切れ（2026-12-02）：点灯から targetTimeoutSeconds 秒たっても触れなければ、result＝target_timeout を書いて次を点灯する（0 なら使わない）。
@@ -193,8 +195,18 @@ namespace ExtraLimb.Experiment
 
         void OnSessionEvent(SessionEvent e)
         {
-            // 最初に実験者が Re-center したとき（校正のとき）に円を置く。体を解いた後（LateUpdate）に置く
-            if (!placed && e.type == SessionEventTypes.RecenterRequest && e.origin != ChangeOrigins.System) placeRequested = true;
+            if (e.type != SessionEventTypes.RecenterRequest || e.origin == ChangeOrigins.System || e.origin == ChangeOrigins.Replay) return;
+            // 円を置く前なら、最初の Re-center（校正のとき）で置く。体を解いた後（LateUpdate）に置く
+            if (!placed)
+            {
+                placeRequested = true;
+                return;
+            }
+            // 実験者・参加者が Re-center したら（Space・A ボタン・パネル・可動域の楽な姿勢の記録）、その姿勢で円も置き直す（2026-12-03）。
+            // 課題の途中（開始の前の待ちから後半の終わりまで）と、課題の開始の自動の Re-center では置き直さない
+            // （開始のときはブロックの最初だけ ConditionRunner が置き直す。同じブロックの条件で円が動かないように）
+            if (e.origin == ChangeOrigins.TrialStart || IsRunning || (runner != null && runner.IsRunning)) return;
+            placeRequested = true;
         }
 
         /// <summary>次の LateUpdate（体を解いた後）で円を置き直す（ブロックの始め。課題の途中は置き直さない）。</summary>
@@ -208,14 +220,14 @@ namespace ExtraLimb.Experiment
 
         // ---- 円を置く ----
 
-        /// <summary>今の胸の位置と向き・身長・肩幅で、円を置く（置き直す）。課題の途中は置き直さない。</summary>
+        /// <summary>今の目（HMD）の位置と向き・身長・肩幅で、円を置く（置き直す）。課題の途中は置き直さない。</summary>
         public bool Place()
         {
             if (IsRunning) return Fail("課題中は円を置き直せません");
             if (layout == null) return Fail("円の設定（ReachLayout）がありません");
-            if (!TryGetBody(out var chest)) return Fail("アバターの準備ができていないため、円を置けません");
+            if (!TryGetBody(out var eyes)) return Fail("アバターか目（HMD）の位置の準備ができていないため、円を置けません");
             var calibration = body.Calibration;
-            ring = layout.Compute(chest, calibration.Height, calibration.ShoulderWidth);
+            ring = layout.Compute(eyes, calibration.Height, calibration.ShoulderWidth);
             placed = true;
             // 可動域から軸ごとのゲインを決めるときの、ターゲットの位置と触れる球の半径（LimbSession.useRangeCalibration がオフなら使われない）
             session?.SetTaskTargets(ring.targets, layout.probeRadius);
@@ -252,11 +264,13 @@ namespace ExtraLimb.Experiment
                 key == "place" ? $"リーチング課題の円を置きました：{text}" : $"リーチング課題の円（記録の開始の前に置いたもの）：{text}");
         }
 
-        bool TryGetBody(out Pose chest)
+        // 円の基準の目（HMD）の姿勢。身長・肩幅を使うので、体（BodyFrameProvider）の準備もできていること
+        bool TryGetBody(out Pose eyes)
         {
-            chest = default;
+            eyes = default;
             HookBody();
-            return body != null && body.IsReady && body.TryGetFrame(HumanBodyBones.UpperChest, out chest);
+            var avatar = session != null ? session.Avatar : null;
+            return body != null && body.IsReady && avatar != null && avatar.TryGetEyePose(out eyes);
         }
 
         /// <summary>

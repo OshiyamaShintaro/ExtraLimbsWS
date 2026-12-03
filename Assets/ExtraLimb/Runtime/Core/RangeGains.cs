@@ -71,17 +71,32 @@ namespace ExtraLimb.Core
     /// 可動域とターゲットの位置から、軸ごと・向きごとの位置ゲインを決める（2026-12-02）。
     /// 制御則が動かすのは手首だが、触れたかは指先の球で決めるので、ターゲットごとに「指先の球の中心がターゲットの中心に来る手首の位置」
     /// （WristGoalFor）を求め、それをターゲットの位置として渡す。
+    /// どの軸も、可動域（一方の端の姿勢から他方の端の姿勢まで）の真ん中の reachFraction（0.8）にターゲットの範囲を合わせ、
+    /// 両端に同じだけ余裕（片側 (1 − reachFraction)/2、既定 10%、両側で 20%）を残す（2026-12-03）。
     /// <list type="bullet">
     /// <item>ターゲットの端：追加肢の根元の座標で、軸ごとのターゲット（を触るときの手首の位置）の最小 eLow と最大 eHigh。</item>
-    /// <item>両側の軸：休めの位置は p_b のまま。可動域の reachFraction（0.9）倍まで動かしたとき、高い端の姿勢の向きで eHigh、低い端の姿勢の向きで eLow に届くゲイン。
-    /// p_b がターゲットの範囲の外なら、楽な姿勢の可動域の中の割合と同じ位置へ休めの位置をずらす（警告を出す）。</item>
-    /// <item>片側の軸（楽な姿勢が端）：休めの位置を、その端より範囲の幅×restOutsideMargin だけ外に出し、反対の端に reachFraction 倍で届くゲイン（両向き同じ）。</item>
+    /// <item>両側の軸（楽な姿勢が両端の間）：休めの位置は p_b のまま。低い端の姿勢より可動域の幅の 10% 手前で eLow、高い端の姿勢より 10% 手前で eHigh に届くゲイン（向きごと）。
+    /// 片方の向きの可動域が小さく、余裕を取るとその向きの半分より小さくなるときは、その向きの可動域の半分で届く（警告を出す）。
+    /// p_b がターゲットの範囲の外なら、楽な姿勢が（余裕を除いた）可動域の中にある割合と同じ位置へ休めの位置をずらす（警告を出す）。</item>
+    /// <item>片側の軸（楽な姿勢が端）：楽な姿勢に近い側の端のターゲットに可動域の 10%、遠い側の端に 90% で届くゲイン（両向き同じ）。
+    /// 休めの位置は近い側の端より外になる（既定なら、範囲の幅の 1/8 外）。足を床へ下ろしきらない、正面へ戻しきらないなど、楽な姿勢へぴったり戻らなくても近い側の端に届く。
+    /// 外に出る量が範囲の幅×restOutsideMargin より小さければ（reachFraction が 1 に近いとき）、休めの位置をその分だけ外に出し、遠い側の端に可動域の (1 − 余裕) 倍で届くゲイン。</item>
     /// </list>
     /// </summary>
     public static class RangeGains
     {
-        public const float DefaultReachFraction = 0.9f;
+        /// <summary>
+        /// 可動域のうち、ターゲットの範囲に使う割合。残りを両端に同じだけ余裕として残す
+        /// （2026-12-03：0.9 では可動域の端近くまで動かす必要があったので 0.8 にし、どの軸も両端に 10% ずつの余裕に揃えた）。
+        /// </summary>
+        public const float DefaultReachFraction = 0.8f;
         public const float DefaultRestOutsideMargin = 0.05f;
+
+        /// <summary>両側の軸で、片方の向きの端のターゲットに届く入力の最小（その向きの可動域の割合）。</summary>
+        public const float MinDirectionFraction = 0.5f;
+
+        /// <summary>可動域の片側の端に残す余裕（可動域の幅に対する割合）。(1 − reachFraction) / 2（既定 0.1）。</summary>
+        public static float EndSlack(float reachFraction) => (1f - Mathf.Clamp(reachFraction, 0.1f, 1f)) * 0.5f;
 
         /// <summary>
         /// 触れる点（指先の球の中心）が target に来る手首の位置を求める（どれも追加肢の根元の座標、2026-12-02）。
@@ -121,6 +136,7 @@ namespace ExtraLimb.Core
         /// <summary>
         /// ゲインを決める。axes は RangeCalibration.Axes の結果、basePosition は休めの位置 p_b、
         /// targets はターゲットの位置（ふつうは WristGoalFor で求めた、指先がターゲットに来る手首の位置。どれも追加肢の根元の座標）。
+        /// reachFraction は可動域のうちターゲットの範囲に使う割合（両端に (1 − reachFraction)/2 ずつ余裕を残す）。
         /// 使えない軸は calibrated を false にし、warnings に理由を足す。
         /// </summary>
         public static AxisGains Compute(RangeAxis[] axes, Vector3 basePosition, IReadOnlyList<Vector3> targets,
@@ -129,6 +145,7 @@ namespace ExtraLimb.Core
             var gains = new AxisGains();
             if (axes == null || targets == null || targets.Count == 0) return gains;
             float reach = Mathf.Clamp(reachFraction, 0.1f, 1f);
+            float slack = EndSlack(reach);
             float margin = Mathf.Max(0f, restOutsideMargin);
             for (int axis = 0; axis < 3 && axis < axes.Length; axis++)
             {
@@ -158,9 +175,17 @@ namespace ExtraLimb.Core
                         warnings?.Add($"{name}：可動域がないため、ゲインを決めません");
                         continue;
                     }
-                    rest = a.neutralEnd == RangeEnd.Low ? eLow - margin * span : eHigh + margin * span;
-                    float goal = moving == RangeEnd.High ? eHigh : eLow;
-                    gainPositive = gainNegative = (goal - rest) / (reach * u);
+                    float nearEdge = a.neutralEnd == RangeEnd.Low ? eLow : eHigh;
+                    float farEdge = moving == RangeEnd.High ? eHigh : eLow;
+                    // 近い側の端に可動域の slack 倍、遠い側の端に (1 − slack) 倍で届く（その間の reach 倍にターゲットの範囲を合わせる）
+                    gainPositive = gainNegative = (farEdge - nearEdge) / (reach * u);
+                    rest = nearEdge - gainPositive * slack * u;
+                    if (Mathf.Abs(nearEdge - rest) < margin * span)
+                    {
+                        // 外に出る量が小さい：休めの位置を範囲の幅×margin だけ外に出し、遠い側の端に (1 − slack) 倍で届く
+                        rest = a.neutralEnd == RangeEnd.Low ? eLow - margin * span : eHigh + margin * span;
+                        gainPositive = gainNegative = (farEdge - rest) / ((1f - slack) * u);
+                    }
                 }
                 else
                 {
@@ -169,16 +194,20 @@ namespace ExtraLimb.Core
                         warnings?.Add($"{name}：楽な姿勢が可動域の両端の間にないため、ゲインを決めません");
                         continue;
                     }
+                    // 両端の姿勢より、可動域の幅の slack 倍だけ楽な姿勢の側で、端のターゲットに届く
+                    float slackU = slack * Mathf.Abs(a.uHigh - a.uLow);
+                    float uLow = Inward(a.uLow, slackU, name, a.lowPose, warnings);
+                    float uHigh = Inward(a.uHigh, slackU, name, a.highPose, warnings);
                     if (rest < eLow || rest > eHigh)
                     {
-                        // 休めの位置がターゲットの範囲の外：楽な姿勢が可動域の中にある割合と同じ位置に置く（片側に届かなくなるのを防ぐ）
-                        float t = -a.uLow / (a.uHigh - a.uLow);
+                        // 休めの位置がターゲットの範囲の外：楽な姿勢が（余裕を除いた）可動域の中にある割合と同じ位置に置く（片側に届かなくなるのを防ぐ）
+                        float t = Mathf.Clamp01(-uLow / (uHigh - uLow));
                         float moved = eLow + span * t;
                         warnings?.Add($"{name}：休めの位置がターゲットの範囲の外にあるため、範囲の中へ {((moved - rest) * 100f).ToString("+0.0;-0.0", CultureInfo.InvariantCulture)} cm ずらしました");
                         rest = moved;
                     }
-                    float gainHigh = (eHigh - rest) / (reach * a.uHigh);
-                    float gainLow = (eLow - rest) / (reach * a.uLow);
+                    float gainHigh = (eHigh - rest) / uHigh;
+                    float gainLow = (eLow - rest) / uLow;
                     if (a.uHigh > 0f)
                     {
                         gainPositive = gainHigh;
@@ -196,6 +225,22 @@ namespace ExtraLimb.Core
                 gains.restOffset[axis] = rest - basePosition[axis];
             }
             return gains;
+        }
+
+        /// <summary>
+        /// 両側の軸で、楽な姿勢（0）から端の姿勢 u へ向かう入力を、端から slackU だけ楽な姿勢の側へ寄せる。
+        /// その向きの可動域の MinDirectionFraction 倍より小さくはしない（警告を出す）。
+        /// </summary>
+        static float Inward(float u, float slackU, string axisName, string pose, List<string> warnings)
+        {
+            float size = Mathf.Abs(u);
+            float use = size - slackU;
+            if (use < MinDirectionFraction * size)
+            {
+                use = MinDirectionFraction * size;
+                warnings?.Add($"{axisName}：「{pose}」の向きの可動域が小さいため、その向きの端のターゲットには、その向きの可動域の {(MinDirectionFraction * 100f).ToString("0", CultureInfo.InvariantCulture)}% で届くようにしました");
+            }
+            return Mathf.Sign(u) * use;
         }
     }
 }

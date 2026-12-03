@@ -1,4 +1,5 @@
 using System;
+using ExtraLimb.Core;
 using UnityEngine;
 using UnityEngine.Serialization;
 
@@ -6,25 +7,35 @@ namespace ExtraLimb.Experiment
 {
     /// <summary>
     /// リーチング課題のターゲットの円（Step 5-1、計画書の1.5・決定事項#25）。
-    /// 円は体の前に、体の正面を向けて置く。中心と半径は、校正したときの胸の位置と向き・身長・肩幅からの比で決めるので、
+    /// 円は体の前に、体の正面を向けて置く。中心と半径は、置いたときの目（HMD）の位置と向き・身長・肩幅からの比で決めるので、
     /// 体格が違っても難易度がそろう。半径は身長からの比（本来の腕も追加肢も、長さは身長に比例するため）。生やす位置や入力部位を変えても動かさない（全条件で同じ円）。
+    /// 2026-12-03 に、基準を胸（アバターの UpperChest）から目（HMD）に変えた。アバターの姿勢（座った参加者に VRIK が上体を前へ曲げるなど）で円が動かないように。
     /// 値はパイロットで決める（今は仮の値）。アセットを変えたら、パネルの「円を置き直す」で反映する。
     /// </summary>
     [CreateAssetMenu(menuName = "ExtraLimb/リーチング課題の円", fileName = "ReachLayout")]
     public class TaskLayout : ScriptableObject
     {
-        [Header("円の中心（胸から）")]
-        [Tooltip("体の前への距離（身長に対する比）")]
-        public float forwardRatio = 0.17f;
-        [Tooltip("胸から上への高さ（身長に対する比。負なら下）。0.06 で身長 180 cm のとき胸より約 11 cm 上。" +
-                 "2026-11-13 に 0.09 → 0.08（脇腹から真上に届くように）→ 0.06（顔の高さに見えたので下げた。胸の高さ（0）では直径 80 cm のとき頭部から真下に届かない）")]
-        public float upRatio = 0.06f;
+        /// <summary>
+        /// 胸（UpperChest）からの比を目からの比に直すときの、Tポーズのアバターでの目から胸までの差（身長に対する比。2026-12-03）。
+        /// 目＝頭の骨＋(0, 0.09, 0.08) m（SelfAvatarRig.headPositionOffset の逆）。身長 1.80 m のモデルで、胸は目より 0.120 m 後ろ・0.344 m 下。
+        /// </summary>
+        public const float ChestBehindEyesRatio = 0.120f / 1.80f, ChestBelowEyesRatio = 0.344f / 1.80f;
+
+        [Header("円の中心（目（HMD）から）")]
+        [Tooltip("体の前への距離（目から。身長に対する比）。2026-12-03 に胸からの比（1列 0.17、2列 0.21）から、Tポーズのアバターの目と胸の差（0.067）を引いて目からの比に直した" +
+                 "（1列 0.103、2列 0.143。背筋を伸ばして座ったときの体に対して、今までと同じ位置）。" +
+                 "胸からの比のころの経緯：2列の円は、手前の列が体に近すぎたので 0.17 → 0.21（身長 180 cm で約 7 cm 前）。ただしこのとき、アバターの上体が前へ曲がっていて円が顔のすぐ前に出ていた")]
+        public float forwardRatio = 0.17f - ChestBehindEyesRatio;
+        [Tooltip("目から上への高さ（身長に対する比。負なら下）。2026-12-03 に胸からの比 0.06 から、Tポーズのアバターの目と胸の差（0.191）を引いて目からの比 −0.131 に直した（身長 180 cm で目より約 24 cm 下）。" +
+                 "胸からの比のころの経緯：2026-11-13 に 0.09 → 0.08（脇腹から真上に届くように）→ 0.06（顔の高さに見えたので下げた。胸の高さ（0）では直径 80 cm のとき頭部から真下に届かない）")]
+        public float upRatio = 0.06f - ChestBelowEyesRatio;
         [Tooltip("体の正中から右への距離（肩幅に対する比。負なら左）。追加肢は左右2本なので正中（0）に置く（2026-11-13。右の1本だけのときは 0.3）")]
         public float rightRatio = 0f;
 
         [Header("円とターゲット")]
         [Tooltip("円の半径（身長に対する比）。0.222 で身長 180 cm のとき直径およそ 80 cm。どの生やす位置からも、左右どちらかの追加肢の指先が8か所すべてに届くように決める" +
-                 "（2026-11-13：0.28 → 0.26（触れる点を見た目の指先に）→ 0.235（手を小さくした）→ 0.222（手の長さを身長と別に入れるようにした。手が身長の割に 2 cm 短い人でも届く））")]
+                 "（2026-11-13：0.28 → 0.26（触れる点を見た目の指先に）→ 0.235（手を小さくした）→ 0.222（手の長さを身長と別に入れるようにした。手が身長の割に 2 cm 短い人でも届く））。" +
+                 "2列の円は、前へずらしたのに合わせて 2026-12-03 に 0.222 → 0.18（どの生やす位置からも、今までと同じ余裕（身長 180 cm で約 6 cm）で全ターゲットに届く。一番きついのは脇腹から奥の列の上）")]
         public float radiusRatio = 0.222f;
         [Tooltip("ターゲットの数（円周上に等間隔。1つ目が真上で、参加者から見て時計回り）")]
         [Min(2)] public int targetCount = 8;
@@ -45,9 +56,9 @@ namespace ExtraLimb.Experiment
         [FormerlySerializedAs("extraLimbProbeRadius")]
         public float probeRadius = 0.01f;
 
-        /// <summary>胸の姿勢（体の向きにそろえたフレーム）と身長・肩幅（m）から、円を作る。</summary>
-        public ReachRing Compute(Pose chest, float height, float shoulderWidth) =>
-            ReachRing.Create(chest, height, shoulderWidth, forwardRatio, upRatio, rightRatio, radiusRatio, targetCount,
+        /// <summary>目（HMD）の位置と向き（SelfAvatarRig.TryGetEyePose）と身長・肩幅（m）から、円を作る。</summary>
+        public ReachRing Compute(Pose eyes, float height, float shoulderWidth) =>
+            ReachRing.Create(eyes, height, shoulderWidth, forwardRatio, upRatio, rightRatio, radiusRatio, targetCount,
                 rowCount, rowHalfDepthRatio, farRadiusScale);
     }
 
@@ -96,26 +107,29 @@ namespace ExtraLimb.Experiment
         public int IndexInRow(int k) => PerRow > 0 ? k % PerRow : k;
 
         /// <summary>
-        /// 円を作る（列は1つ）。前と右は胸の向きを水平にしたもの、上は鉛直。中心＝胸＋前×(身長×forwardRatio)＋上×(身長×upRatio)＋右×(肩幅×rightRatio)、
+        /// 円を作る（列は1つ）。anchor は基準の姿勢（目）。前と右は anchor の向きを水平にしたもの（上から見た向き。うつむいていてもよい）、上は鉛直。
+        /// 中心＝基準＋前×(身長×forwardRatio)＋上×(身長×upRatio)＋右×(肩幅×rightRatio)、
         /// 半径＝身長×radiusRatio。ターゲット k（0 始まり）は真上から参加者に見て時計回りに 360°/count ずつ。
         /// </summary>
-        public static ReachRing Create(Pose chest, float height, float shoulderWidth, float forwardRatio, float upRatio, float rightRatio, float radiusRatio, int count) =>
-            Create(chest, height, shoulderWidth, forwardRatio, upRatio, rightRatio, radiusRatio, count, 1, 0f, 1f);
+        public static ReachRing Create(Pose anchor, float height, float shoulderWidth, float forwardRatio, float upRatio, float rightRatio, float radiusRatio, int count) =>
+            Create(anchor, height, shoulderWidth, forwardRatio, upRatio, rightRatio, radiusRatio, count, 1, 0f, 1f);
 
         /// <summary>
         /// 奥行き方向に rows 列の円を作る。列の中心は、1列のときの中心から前へ −身長×rowHalfDepthRatio 〜 ＋身長×rowHalfDepthRatio に等間隔
         /// （手前から）。半径は手前の列が 身長×radiusRatio、一番奥の列がその farRadiusScale 倍で、間は直線で変える。各列に count 個のターゲット。
         /// </summary>
-        public static ReachRing Create(Pose chest, float height, float shoulderWidth, float forwardRatio, float upRatio, float rightRatio, float radiusRatio, int count,
+        public static ReachRing Create(Pose anchor, float height, float shoulderWidth, float forwardRatio, float upRatio, float rightRatio, float radiusRatio, int count,
             int rows, float rowHalfDepthRatio, float farRadiusScale)
         {
             var up = Vector3.up;
-            var forward = Vector3.ProjectOnPlane(chest.rotation * Vector3.forward, up);
+            // 上から見た向き（真下に近い所を見ていても、頭の右から決まる。2026-12-03）
+            var forward = FrameLeveling.Level(anchor.rotation, up) * Vector3.forward;
+            forward = Vector3.ProjectOnPlane(forward, up);
             forward = forward.sqrMagnitude > 1e-6f ? forward.normalized : Vector3.forward;
             var right = Vector3.Cross(up, forward).normalized;
             rows = Mathf.Max(1, rows);
             count = Mathf.Max(0, count);
-            var middle = chest.position + forward * (height * forwardRatio) + up * (height * upRatio) + right * (shoulderWidth * rightRatio);
+            var middle = anchor.position + forward * (height * forwardRatio) + up * (height * upRatio) + right * (shoulderWidth * rightRatio);
             float nearRadius = Mathf.Max(0f, height * radiusRatio);
             float halfDepth = rows > 1 ? Mathf.Max(0f, height * rowHalfDepthRatio) : 0f;
             var ring = new ReachRing

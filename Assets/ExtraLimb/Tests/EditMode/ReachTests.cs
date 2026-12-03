@@ -39,6 +39,44 @@ namespace ExtraLimb.Tests.EditMode
         }
 
         [Test]
+        public void Ring_FromEyesLookingDown_UsesHeadingOnly()
+        {
+            // 基準は目（HMD。2026-12-03）。うつむく・首をかしげても、上から見た向きだけで円の向きが決まる（真下に近くても）
+            var eyes = new Vector3(0.2f, 1.1f, -0.3f);
+            var level = MakeRing(new Pose(eyes, Quaternion.Euler(0f, 30f, 0f)));
+            foreach (var pitch in new[] { 20f, 60f, 85f })
+            {
+                // 真下に近いときは頭の右から向きを決めるので、首をかしげるのはうつむきが浅いときだけ試す
+                var tilted = MakeRing(new Pose(eyes, Quaternion.Euler(pitch, 30f, pitch < 70f ? 10f : 0f)));
+                TestMath.AreClose(level.center, tilted.center, 2e-3f, $"pitch {pitch}");
+                TestMath.AreClose(level.forward, tilted.forward, 2e-3f, $"pitch {pitch}");
+            }
+        }
+
+        [Test]
+        public void Layout_EyeRatiosKeepChestPlacementOfUprightAvatar()
+        {
+            // 目からの比は、胸からの比（前 0.17・上 0.06）から Tポーズのアバターの目と胸の差を引いたもの
+            var layout = ScriptableObject.CreateInstance<TaskLayout>();
+            try
+            {
+                const float height = 1.8f;
+                var eyes = new Vector3(0f, 1.691f, 0.077f);
+                var chest = eyes - new Vector3(0f, TaskLayout.ChestBelowEyesRatio, TaskLayout.ChestBehindEyesRatio) * height;
+                var fromEyes = layout.Compute(new Pose(eyes, Quaternion.identity), height, 0.4f);
+                var fromChest = ReachRing.Create(new Pose(chest, Quaternion.identity), height, 0.4f, 0.17f, 0.06f, layout.rightRatio, layout.radiusRatio,
+                    layout.targetCount, layout.rowCount, layout.rowHalfDepthRatio, layout.farRadiusScale);
+                TestMath.AreClose(fromChest.center, fromEyes.center, Tol);
+                // 胸（UpperChest）は目より 0.120 m 後ろ・0.344 m 下（身長 1.80 m のモデル）
+                TestMath.AreClose(new Vector3(0f, 1.347f, -0.043f), chest, 1e-3f);
+            }
+            finally
+            {
+                Object.DestroyImmediate(layout);
+            }
+        }
+
+        [Test]
         public void Ring_FirstTargetIsTopThenClockwiseAsParticipantSees()
         {
             var ring = MakeRing(new Pose(Vector3.zero, Quaternion.identity));

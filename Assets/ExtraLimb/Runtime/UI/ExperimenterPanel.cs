@@ -145,7 +145,7 @@ namespace ExtraLimb.UI
         Foldout detailSection;
         Label inputLabel, referenceLabel, uLabel, instructionLabel, leverLabel, graspLabel;
         Button referenceButton;
-        readonly Label[,] channelCells = new Label[6, 5];
+        readonly Label[,] channelCells = new Label[InputChannelInfo.All.Length, 5];
 
         // 記録
         Label recordStatus, recordFolder, recordMessage;
@@ -411,7 +411,7 @@ namespace ExtraLimb.UI
             demoSection = Section(parent, "デモ", true);
             demoPhaseLabel = Text("", "el-phase", demoSection);
             var row = Row(demoSection);
-            Btn(row, Key("Re-center", "Space"), () => session.RequestRecenter(), true);
+            Btn(row, Key("Re-center", "Space・A"), () => session.RequestRecenter(), true);
             demoStartButton = Btn(row, Key("課題を開始", "Enter"), () => runner.StartPractice(), true);
             demoAbortButton = Btn(row, Key("中止", "Esc"), () => runner.Abort(), true);
             demoAbortButton.AddToClassList("el-button--danger");
@@ -501,7 +501,7 @@ namespace ExtraLimb.UI
             trackerCheckCancelButton = Btn(checkRow, "確認をやめる", () => runner.CancelTrackerCheck(), true);
 
             var main = Row(section);
-            recenterButton = Btn(main, Key("Re-center", "Space"), () => session.RequestRecenter(), true);
+            recenterButton = Btn(main, Key("Re-center", "Space・A"), () => session.RequestRecenter(), true);
             startButton = Btn(main, Key("開始", "Enter"), () => runner.StartTrial(), true);
             abortButton = Btn(main, Key("中止", "Esc"), () => runner.Abort(), true);
             abortButton.AddToClassList("el-button--danger");
@@ -546,13 +546,18 @@ namespace ExtraLimb.UI
             rangeLiveLabel = Text("", "el-muted", rangeSection);
             var row = Row(rangeSection);
             rangeStartButton = Btn(row, "可動域を測る", () => runner.StartRangeCalibration(), true);
-            rangeCaptureButton = Btn(row, Key("記録", "B"), () => runner.CaptureRangePose(), true);
+            rangeCaptureButton = Btn(row, Key("記録", "B・トリガー"), () => runner.CaptureRangePose(), true);
             rangeBackButton = Btn(row, "1つ戻る", () => runner.BackRangePose(), true);
             rangeCancelButton = Btn(row, Key("やめる", "Esc"), () => runner.CancelRangeCalibration(), true);
             rangeAxesLabel = Text("", null, rangeSection);
             rangeGainsLabel = Text("", null, rangeSection);
-            Text($"可動域の {session.ReachFraction * 100f:F0}% で指先が一番外のターゲットに届くよう、軸と向きごとにゲインを決めます。" +
-                 "楽な姿勢が可動域の端になる軸（足首・膝の上下と前後）は、休めの手先をターゲットの範囲の端より少し外に置きます。左の追加肢は右で測った値を左右反転して使います",
+            Text($"どの軸も、可動域の真ん中の {session.ReachFraction * 100f:F0}% にターゲットの範囲を合わせ、両端に {RangeGains.EndSlack(session.ReachFraction) * 100f:F0}% ずつ余裕を残すよう、軸と向きごとにゲインを決めます（端の姿勢まで動かしきらなくても一番外のターゲットに届く）。" +
+                 "楽な姿勢が可動域の端になる軸（足首・膝の左右・上下・前後。左右は正面が左の端、脚を横へ45°開いた姿勢が右の端）は、楽な姿勢の側の余裕の分だけ、" +
+                 "休めの手先をターゲットの範囲の外に置きます（足を床へ下ろしきらなくても下に届く）。" +
+                 "左の追加肢は右で測った値を左右反転して使います。" +
+                 "膝の前後は、並進の型なら膝を前へ出し、曲げ伸ばし（膝と足首の2点）・すねを振る型なら膝を伸ばして測ります（型を変えたら測り直し）。" +
+                 "足首のトラッカーがあれば、測るたびにすねの振り（膝を曲げて座る → 膝を伸ばす）で体の前の向きも測り直します（可動域は体の前の向きで測るため）。" +
+                 "足首・膝は楽な姿勢と膝を伸ばす姿勢で兼ね（膝の曲げ伸ばしは1回）、肩は始めに別に測ります",
                 "el-muted", rangeSection);
         }
 
@@ -664,7 +669,8 @@ namespace ExtraLimb.UI
             forwardLabel.style.flexGrow = 1;
             forwardLabel.style.flexShrink = 1;
             Btn(forward, Key("前の向きを記録", "F"), () => session.RequestRecordForward());
-            autoForwardToggle = AddToggle(limbSection, "Re-center のときに左右のトラッカーから前の向きを求める", value => Act(() => session.AutoForwardFromSides = value));
+            autoForwardToggle = AddToggle(limbSection, "Re-center のときに左右のトラッカーから前の向きを求める（すねの振りで測っていなければ）",
+                value => Act(() => session.AutoForwardFromSides = value));
             forwardMessage = Text("", "el-muted", limbSection);
             limbLayoutWarning = Text("", "el-warn", limbSection);
         }
@@ -1337,7 +1343,7 @@ namespace ExtraLimb.UI
                 : $"トラッカーの確認：済み（{string.Join("・", kinds)}の左右）";
             var spec = runner.Current;
             int block = spec != null ? spec.block : -1;
-            string ring = block >= 0 && runner.RingBlock == block ? "円：このブロックで置き直し済み" : "円：ブロックの最初の開始で置き直します";
+            string ring = block >= 0 && runner.RingBlock == block ? "円：このブロックで置き直し済み（Re-center でも置き直します）" : "円：ブロックの最初の開始で置き直します（Re-center でも置き直します）";
             string range = "";
             if (session.UseRangeCalibration && hasPlan)
             {
@@ -1427,7 +1433,7 @@ namespace ExtraLimb.UI
                      && (spec == null || phase == TrialPhase.Done || phase == TrialPhase.Break) && runner.CurrentIndex + 1 < plan.Count) primary = nextButton;
             if (needsCheck && !checking) primary = trackerCheckButton;
             // 可動域を測るまでは、可動域の欄の「可動域を測る」を塗る（ここのボタンは塗らない）
-            else if (phase == TrialPhase.Ready && (runner.NeedsRangeCalibration || runner.RangeRun.IsActive)) primary = null;
+            else if (phase == TrialPhase.Ready && (runner.NeedsRangeCalibration || runner.IsRangeCalibrating)) primary = null;
             foreach (var button in new[] { recenterButton, startButton, nextButton, trackerCheckButton }) button.EnableInClassList(PrimaryClass, button == primary);
             createPlanButton?.EnableInClassList(PrimaryClass, !runner.HasPlan);
 
@@ -1483,7 +1489,9 @@ namespace ExtraLimb.UI
         {
             if (runner == null || rangeSection == null) return;
             var run = runner.RangeRun;
-            bool active = run.IsActive;
+            // 測っている途中（始めにすねの振りで前の向きを測っている間も）
+            bool active = runner.IsRangeCalibrating;
+            bool measuringForward = runner.IsMeasuringForward;
             bool busy = runner.IsRunning || runner.Phase == TrialPhase.Rating || runner.TrackerCheck.IsActive;
             var site = runner.RangeSite;
             bool measurable = RangeRecipes.Has(site);
@@ -1497,7 +1505,7 @@ namespace ExtraLimb.UI
             Show(rangeCaptureButton, active);
             rangeCaptureButton.EnableInClassList(PrimaryClass, active);
             Show(rangeBackButton, active);
-            rangeBackButton.SetEnabled(active && run.Index > 0);
+            rangeBackButton.SetEnabled(measuringForward ? runner.ForwardStep > 0 : run.IsActive && (run.Index > 0 || runner.SeparateForwardPoseCount > 0));
             Show(rangeCancelButton, active);
             if (!rangeSection.value) return;
 
@@ -1516,17 +1524,43 @@ namespace ExtraLimb.UI
             string instruction = "";
             if (active)
             {
-                var pose = run.Current;
-                if (pose != null)
+                // 姿勢の番号は、始めに別に測る前の向き（すねの振りの2つ。肩など）から数える。足首・膝は可動域の姿勢で兼ねる
+                int offset = runner.SeparateForwardPoseCount;
+                var mappingChannel = session.Primary;
+                int rangeCount = run.IsActive ? run.Count : mappingChannel != null ? RangeRecipes.For(site, mappingChannel.Config.axisMapping).Count : 0;
+                int total = offset + rangeCount;
+                string siteName = BodySiteNames.Japanese(site);
+                if (measuringForward)
                 {
-                    instruction = $"{BodySiteNames.Japanese(run.Site)}　姿勢 {run.Index + 1}/{run.Count}：{pose.name}\n" +
-                                  $"HMD：{ConditionRunner.RangePrompt(pose).Replace("\n", "")}\n" +
-                                  (pose.neutral ? "参加者が楽な姿勢で止まったら B（ここで Re-center します。課題の始めもこの姿勢です）"
-                                                : "参加者がその姿勢で止まったら B");
+                    int step = runner.ForwardStep;
+                    instruction = $"{siteName}　姿勢 {step + 1}/{total}：前の向き（すねの振り）・{ConditionRunner.ForwardPoseNames[step]}\n" +
+                                  $"HMD：{runner.ForwardPrompt}\n参加者がその姿勢で止まったら B かコントローラーのトリガー" +
+                                  (runner.ForwardError.Length > 0
+                                      ? $"\n前の向きを測れません。もう一度伸ばしてもらって記録してください（膝を曲げるところからは「1つ戻る」）：\n・{runner.ForwardError.Replace("\n", "\n・")}"
+                                      : "");
                 }
-                else if (runner.RangeError.Length > 0)
+                else
                 {
-                    instruction = $"可動域を使えません。「1つ戻る」で測り直してください：\n・{runner.RangeError.Replace("\n", "\n・")}";
+                    var pose = run.Current;
+                    if (pose != null)
+                    {
+                        var role = runner.RangeSharesForward ? pose.forwardRole : ForwardPoseRole.None;
+                        string forwardNote = role == ForwardPoseRole.Bent ? "\n前の向き：ここで足首の位置も覚えます（膝を曲げて座る）"
+                            : role == ForwardPoseRole.Extended ? "\n前の向き：ここで前の向きを求めてから、可動域を記録します（膝を伸ばす）"
+                            : "";
+                        instruction = $"{siteName}　姿勢 {offset + run.Index + 1}/{total}：{pose.name}\n" +
+                                      $"HMD：{runner.CurrentRangePrompt.Replace("\n", "")}\n" +
+                                      (pose.neutral ? "参加者が楽な姿勢で止まったら B かコントローラーのトリガー（ここで Re-center します。課題の始めもこの姿勢です）"
+                                                    : "参加者がその姿勢で止まったら B かコントローラーのトリガー") +
+                                      forwardNote +
+                                      (role == ForwardPoseRole.Extended && runner.ForwardError.Length > 0
+                                          ? $"\n前の向きを測れません。もう一度伸ばしてもらって記録してください（膝を曲げるところからは「1つ戻る」）：\n・{runner.ForwardError.Replace("\n", "\n・")}"
+                                          : "");
+                    }
+                    else if (runner.RangeError.Length > 0)
+                    {
+                        instruction = $"可動域を使えません。「1つ戻る」で測り直してください：\n・{runner.RangeError.Replace("\n", "\n・")}";
+                    }
                 }
             }
             else if (runner.NeedsRangeCalibration)
@@ -1541,12 +1575,14 @@ namespace ExtraLimb.UI
                 instruction = $"{BodySiteNames.Japanese(site)}は可動域を測りません（今の共通のゲインのまま）";
             }
             ShowText(rangeInstructionLabel, instruction);
-            rangeInstructionLabel.EnableInClassList("el-warn", active && run.Current == null);
+            bool forwardFailed = runner.ForwardError.Length > 0 &&
+                                 (measuringForward || (runner.RangeSharesForward && run.Current != null && run.Current.forwardRole == ForwardPoseRole.Extended));
+            rangeInstructionLabel.EnableInClassList("el-warn", forwardFailed || (active && !measuringForward && run.Current == null));
 
             // 測っている間：今の入力の、手先の軸の値（右の追加肢のマッピングの型を通した u）
             var primary = session.Primary;
             string live = "";
-            if (active && primary != null)
+            if (run.IsActive && primary != null)
             {
                 var u = primary.Pipeline.LastDisplacement * 100f;
                 live = primary.IsInputValid
