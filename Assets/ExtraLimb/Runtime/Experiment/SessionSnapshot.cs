@@ -67,5 +67,12 @@ namespace ExtraLimb.Experiment
         /// <summary>体の前の向きを記録してあるか、と、その向き（基準の座標）。</summary>
         public bool hasForward;
         public Vector3 forward;
+
+        /// <summary>膝の曲げ伸ばしの Re-center 時のすねの線（膝→足首、基準の座標、m）を持っているか、と、その線（2026-12-03）。</summary>
+        public bool hasKneeSegment;
+        public Vector3 kneeSegment;
+
+        /// <summary>可動域から決めた軸ごとのゲイン（2026-12-02。使っていなければどの軸も calibrated が false）。</summary>
+        public AxisGains axisGains;
     }
 }

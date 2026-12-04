@@ -16,6 +16,10 @@ namespace ExtraLimb.Body
         [SerializeField] BodyFrameProvider body;
         [SerializeField] List<AttachPointDefinition> points = new List<AttachPointDefinition>();
 
+        [Tooltip("追加肢の根元の向きを水平にそろえる（骨の向きのうち上から見た向きだけを使い、うつむき・前かがみの傾きは使わない。2026-12-03）。" +
+                 "切ると、根元の向きが胸・頭の骨の傾きにそのまま付いていく（手先の上・前も傾く）")]
+        [SerializeField] bool levelFrame = true;
+
         [Header("確認用の目印")]
         [SerializeField] bool showMarkers;
         [SerializeField] float markerSize = 0.03f;
@@ -25,6 +29,13 @@ namespace ExtraLimb.Body
         public BodyFrameProvider Body => body;
         public IReadOnlyList<AttachPointDefinition> Points => points;
         public int Count => points.Count;
+
+        /// <summary>追加肢の根元の向きを水平にそろえるか（FrameLeveling）。次の付け根の計算から効く。</summary>
+        public bool LevelFrame
+        {
+            get => levelFrame;
+            set => levelFrame = value;
+        }
 
         /// <summary>付け根の目印を出すか。</summary>
         public bool ShowMarkers
@@ -77,6 +88,7 @@ namespace ExtraLimb.Body
         /// <summary>
         /// 今の体での付け根の姿勢。mirror が true なら左の肢（x を反転）。
         /// 手首の既定位置と肘の点は、アバターの拡縮に合わせて大きさだけ変える（x の向きの反転は ExtraLimbRig が行う）。
+        /// 付け根の位置は骨の向きのまま（体の表面に付いたまま）で、根元の向きは levelFrame なら水平にそろえる。
         /// </summary>
         public bool TryComputeMount(AttachPointDefinition definition, bool mirror, out MountPose pose)
         {
@@ -88,7 +100,8 @@ namespace ExtraLimb.Body
             if (mirror) offset.x = -offset.x;
             offset = body.Calibration.ScaleOffset(offset);
             float scale = body.Calibration.AvatarScale;
-            pose = new MountPose(parent.position + parent.rotation * offset, frame.rotation, definition.restHandPosition * scale, definition.bendHint * scale);
+            var frameRotation = levelFrame ? FrameLeveling.Level(frame.rotation, Vector3.up) : frame.rotation;
+            pose = new MountPose(parent.position + parent.rotation * offset, frameRotation, definition.restHandPosition * scale, definition.bendHint * scale);
             return true;
         }
 

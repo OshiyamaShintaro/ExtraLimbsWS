@@ -39,6 +39,10 @@ namespace ExtraLimb.Tracking.Meta
             return Mathf.Max(ovr, xr.GetGrip(hand));
         }
 
+        // コントローラーを指定したときの Button.One は、右（RTouch）なら A、左（LTouch）なら X
+        public bool GetPrimaryButton(ControllerHand hand) =>
+            (OvrReady && OVRInput.Get(OVRInput.Button.One, Controller(hand))) || xr.GetPrimaryButton(hand);
+
         public void Vibrate(ControllerHand hand, float amplitude, float seconds)
         {
             if (!OvrReady)

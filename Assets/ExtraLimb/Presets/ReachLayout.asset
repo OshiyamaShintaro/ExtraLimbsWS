@@ -12,8 +12,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 0d164e0004f3405418cd7040e3fa5745, type: 3}
   m_Name: ReachLayout
   m_EditorClassIdentifier: ExtraLimb.Experiment::ExtraLimb.Experiment.TaskLayout
-  forwardRatio: 0.17
-  upRatio: 0.06
+  forwardRatio: 0.103
+  upRatio: -0.131
   rightRatio: 0
   radiusRatio: 0.222
   targetCount: 8

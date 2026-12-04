@@ -58,6 +58,13 @@ namespace ExtraLimb.Core
 
         /// <summary>右へひねる（上から見て、前の向きが右へ回る向き。体の上の軸まわり）。</summary>
         TwistRight = 6,
+
+        /// <summary>
+        /// 膝を伸ばす（2026-12-03）。膝（腿のお皿の上）のトラッカーから同じ側の足首のトラッカーへの線（すね）の、体の前後の面での傾きの変化（rad）。
+        /// 腿ごと動いた分（膝を持ち上げる・横へ開く）は膝のトラッカーの回転で差し引くので、膝の角度が変わったときだけ値が出る。伸ばすと正、曲げると負。
+        /// 入力が膝で、同じ側の足首にもトラッカーがあるときだけ使える（KneeExtensionEstimator）。
+        /// </summary>
+        ExtendKnee = 7,
     }
 
     public static class InputChannelInfo
@@ -67,9 +74,14 @@ namespace ExtraLimb.Core
         {
             InputChannel.MoveRight, InputChannel.MoveUp, InputChannel.MoveForward,
             InputChannel.TiltForward, InputChannel.TiltRight, InputChannel.TwistRight,
+            InputChannel.ExtendKnee,
         };
 
+        /// <summary>角度の値か（rad。長さに直すときはてこの長さを掛ける）。膝の曲げ伸ばしも角度。</summary>
         public static bool IsRotation(this InputChannel channel) => channel >= InputChannel.TiltForward;
+
+        /// <summary>膝と足首の2つのトラッカーで測る値か。</summary>
+        public static bool NeedsAnkle(this InputChannel channel) => channel == InputChannel.ExtendKnee;
 
         /// <summary>
         /// 体を左右に鏡に写したとき（右と左を入れ替える）に、値の向きが逆になるか。
@@ -90,13 +102,14 @@ namespace ExtraLimb.Core
                 case InputChannel.TiltForward: return positive ? "前へ傾ける" : "後ろへ傾ける";
                 case InputChannel.TiltRight: return positive ? "右へ傾ける" : "左へ傾ける";
                 case InputChannel.TwistRight: return positive ? "右へひねる" : "左へひねる";
+                case InputChannel.ExtendKnee: return positive ? "膝を伸ばす" : "膝を曲げる";
                 default: return "使わない";
             }
         }
     }
 
     /// <summary>
-    /// 入力の6つの値：体の軸で表した並進（m）と回転（回転ベクトル、rad）。
+    /// 入力の値：体の軸で表した並進（m）と回転（回転ベクトル、rad）の6つと、膝の曲げ伸ばし（rad。膝と足首のトラッカーがあるときだけ）。
     /// 回転ベクトルの各成分は、体の右・上・前の軸まわりの回転角（Unity の左手系で、その軸の正の向きに対する回転）。
     /// </summary>
     public readonly struct InputChannels
@@ -107,10 +120,14 @@ namespace ExtraLimb.Core
         /// <summary>回転ベクトル（軸×角度、rad）。体の軸で表す。</summary>
         public readonly Vector3 rotation;
 
-        public InputChannels(Vector3 translation, Vector3 rotation)
+        /// <summary>膝の曲げ伸ばし（rad、Re-center 時から。伸ばすと正）。測っていなければ 0。</summary>
+        public readonly float kneeExtension;
+
+        public InputChannels(Vector3 translation, Vector3 rotation, float kneeExtension = 0f)
         {
             this.translation = translation;
             this.rotation = rotation;
+            this.kneeExtension = kneeExtension;
         }
 
         public static InputChannels Zero => new InputChannels(Vector3.zero, Vector3.zero);
@@ -129,6 +146,7 @@ namespace ExtraLimb.Core
                 case InputChannel.TiltRight: return -rotation.z;
                 // 上の軸まわりの正の回転で、前の向きが右へ回る
                 case InputChannel.TwistRight: return rotation.y;
+                case InputChannel.ExtendKnee: return kneeExtension;
                 default: return 0f;
             }
         }
@@ -244,6 +262,17 @@ namespace ExtraLimb.Core
                 for (int j = i + 1; j < 3; j++)
                     if (this[i].IsUsed && this[j].IsUsed && this[i].channel == this[j].channel) return false;
                 return true;
+            }
+        }
+
+        /// <summary>膝と足首の2つのトラッカーで測る値（膝の曲げ伸ばし）を使っているか。</summary>
+        public bool NeedsAnkle
+        {
+            get
+            {
+                for (int i = 0; i < 3; i++)
+                    if (this[i].IsUsed && this[i].channel.NeedsAnkle()) return true;
+                return false;
             }
         }
 

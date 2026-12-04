@@ -39,6 +39,44 @@ namespace ExtraLimb.Tests.EditMode
         }
 
         [Test]
+        public void Ring_FromEyesLookingDown_UsesHeadingOnly()
+        {
+            // 基準は目（HMD。2026-12-03）。うつむく・首をかしげても、上から見た向きだけで円の向きが決まる（真下に近くても）
+            var eyes = new Vector3(0.2f, 1.1f, -0.3f);
+            var level = MakeRing(new Pose(eyes, Quaternion.Euler(0f, 30f, 0f)));
+            foreach (var pitch in new[] { 20f, 60f, 85f })
+            {
+                // 真下に近いときは頭の右から向きを決めるので、首をかしげるのはうつむきが浅いときだけ試す
+                var tilted = MakeRing(new Pose(eyes, Quaternion.Euler(pitch, 30f, pitch < 70f ? 10f : 0f)));
+                TestMath.AreClose(level.center, tilted.center, 2e-3f, $"pitch {pitch}");
+                TestMath.AreClose(level.forward, tilted.forward, 2e-3f, $"pitch {pitch}");
+            }
+        }
+
+        [Test]
+        public void Layout_EyeRatiosKeepChestPlacementOfUprightAvatar()
+        {
+            // 目からの比は、胸からの比（前 0.17・上 0.06）から Tポーズのアバターの目と胸の差を引いたもの
+            var layout = ScriptableObject.CreateInstance<TaskLayout>();
+            try
+            {
+                const float height = 1.8f;
+                var eyes = new Vector3(0f, 1.691f, 0.077f);
+                var chest = eyes - new Vector3(0f, TaskLayout.ChestBelowEyesRatio, TaskLayout.ChestBehindEyesRatio) * height;
+                var fromEyes = layout.Compute(new Pose(eyes, Quaternion.identity), height, 0.4f);
+                var fromChest = ReachRing.Create(new Pose(chest, Quaternion.identity), height, 0.4f, 0.17f, 0.06f, layout.rightRatio, layout.radiusRatio,
+                    layout.targetCount, layout.rowCount, layout.rowHalfDepthRatio, layout.farRadiusScale);
+                TestMath.AreClose(fromChest.center, fromEyes.center, Tol);
+                // 胸（UpperChest）は目より 0.120 m 後ろ・0.344 m 下（身長 1.80 m のモデル）
+                TestMath.AreClose(new Vector3(0f, 1.347f, -0.043f), chest, 1e-3f);
+            }
+            finally
+            {
+                Object.DestroyImmediate(layout);
+            }
+        }
+
+        [Test]
         public void Ring_FirstTargetIsTopThenClockwiseAsParticipantSees()
         {
             var ring = MakeRing(new Pose(Vector3.zero, Quaternion.identity));
@@ -116,6 +154,109 @@ namespace ExtraLimb.Tests.EditMode
             {
                 Object.DestroyImmediate(layout);
             }
+        }
+
+        // ---- 奥行きの列（2026-12-02） ----
+
+        static ReachRing MakeTwoRows(Pose chest, float height = 1.8f, float halfDepth = 0.05f, float farScale = 0.75f) =>
+            ReachRing.Create(chest, height, 0.4f, 0.2f, 0.1f, 0f, 0.25f, 8, 2, halfDepth, farScale);
+
+        [Test]
+        public void Rows_OneRowMatchesOriginalRing()
+        {
+            var chest = new Pose(new Vector3(0.1f, 1.25f, -0.2f), Quaternion.Euler(0f, 15f, 0f));
+            var original = ReachRing.Create(chest, 1.7f, 0.4f, 0.2f, 0.1f, 0.25f, 0.25f, 8);
+            var oneRow = ReachRing.Create(chest, 1.7f, 0.4f, 0.2f, 0.1f, 0.25f, 0.25f, 8, 1, 0.05f, 0.75f);
+            Assert.That(oneRow.Rows, Is.EqualTo(1));
+            Assert.That(oneRow.Count, Is.EqualTo(8));
+            Assert.That(oneRow.PerRow, Is.EqualTo(8));
+            Assert.That(Vector3.Distance(oneRow.center, original.center), Is.LessThan(Tol), "1列なら奥行きをずらさない");
+            for (int k = 0; k < 8; k++)
+            {
+                Assert.That(Vector3.Distance(oneRow.targets[k], original.targets[k]), Is.LessThan(Tol));
+                Assert.That(oneRow.Name(k), Is.EqualTo(ReachRing.PositionName(k, 8)));
+                Assert.That(oneRow.Row(k), Is.EqualTo(0));
+            }
+        }
+
+        [Test]
+        public void Rows_TwoRowsAreFrontAndBackOfCenter()
+        {
+            var chest = new Pose(new Vector3(0f, 1.3f, 0f), Quaternion.identity);
+            var ring = MakeTwoRows(chest);
+            Assert.That(ring.Rows, Is.EqualTo(2));
+            Assert.That(ring.Count, Is.EqualTo(16));
+            Assert.That(ring.PerRow, Is.EqualTo(8));
+            // 1列のときの中心（前 1.8×0.2、上 1.8×0.1）から、前へ ∓1.8×0.05
+            var middle = new Vector3(0f, 1.3f + 0.18f, 0.36f);
+            Assert.That(Vector3.Distance(ring.rowCenters[0], middle - Vector3.forward * 0.09f), Is.LessThan(Tol), "手前の列");
+            Assert.That(Vector3.Distance(ring.rowCenters[1], middle + Vector3.forward * 0.09f), Is.LessThan(Tol), "奥の列");
+            Assert.That(Vector3.Distance(ring.center, ring.rowCenters[0]), Is.LessThan(Tol), "center は手前の列");
+            Assert.That(ring.radius, Is.EqualTo(0.45f).Within(Tol));
+            Assert.That(ring.rowRadii[1], Is.EqualTo(0.45f * 0.75f).Within(Tol), "奥の円は小さい");
+            for (int k = 0; k < ring.Count; k++)
+            {
+                int r = ring.Row(k);
+                Assert.That(r, Is.EqualTo(k < 8 ? 0 : 1));
+                Assert.That(ring.IndexInRow(k), Is.EqualTo(k % 8));
+                Assert.That(Vector3.Distance(ring.targets[k], ring.rowCenters[r]), Is.EqualTo(ring.rowRadii[r]).Within(Tol));
+                Assert.That(Vector3.Dot(ring.targets[k] - ring.rowCenters[r], ring.forward), Is.EqualTo(0f).Within(Tol));
+            }
+            // 列の中の順は同じ（1つ目が真上）
+            Assert.That(Vector3.Distance(ring.targets[8], ring.rowCenters[1] + Vector3.up * ring.rowRadii[1]), Is.LessThan(Tol));
+        }
+
+        [Test]
+        public void Rows_FollowBodyYaw()
+        {
+            // 体が -x を向いているとき、奥は -x
+            var ring = MakeTwoRows(new Pose(Vector3.zero, Quaternion.Euler(0f, -90f, 0f)));
+            Assert.That(ring.rowCenters[1].x, Is.LessThan(ring.rowCenters[0].x));
+            Assert.That(ring.rowCenters[1].z, Is.EqualTo(ring.rowCenters[0].z).Within(Tol));
+        }
+
+        [Test]
+        public void Rows_Names()
+        {
+            var ring = MakeTwoRows(new Pose(Vector3.zero, Quaternion.identity));
+            Assert.That(ring.Name(0), Is.EqualTo("手前・上"));
+            Assert.That(ring.Name(2), Is.EqualTo("手前・右"));
+            Assert.That(ring.Name(9), Is.EqualTo("奥・右上"));
+            Assert.That(ReachRing.RowName(2, 3), Is.EqualTo("列3"));
+        }
+
+        [Test]
+        public void Layout_ComputeUsesRowSettings()
+        {
+            var layout = ScriptableObject.CreateInstance<TaskLayout>();
+            try
+            {
+                layout.forwardRatio = 0.2f;
+                layout.upRatio = 0.1f;
+                layout.rightRatio = 0f;
+                layout.radiusRatio = 0.25f;
+                layout.targetCount = 8;
+                layout.rowCount = 2;
+                layout.rowHalfDepthRatio = 0.05f;
+                layout.farRadiusScale = 0.75f;
+                var chest = new Pose(new Vector3(0f, 1.3f, 0f), Quaternion.identity);
+                var ring = layout.Compute(chest, 1.8f, 0.4f);
+                var expected = MakeTwoRows(chest);
+                Assert.That(ring.Count, Is.EqualTo(16));
+                for (int k = 0; k < ring.Count; k++) Assert.That(Vector3.Distance(ring.targets[k], expected.targets[k]), Is.LessThan(Tol));
+            }
+            finally
+            {
+                Object.DestroyImmediate(layout);
+            }
+        }
+
+        [Test]
+        public void TargetTimeout_OnlyWhenEnabledAndElapsed()
+        {
+            Assert.That(ReachTask.IsTimedOut(9.9f, 10f), Is.False);
+            Assert.That(ReachTask.IsTimedOut(10f, 10f), Is.True);
+            Assert.That(ReachTask.IsTimedOut(100f, 0f), Is.False, "0 なら時間切れにしない");
         }
 
         // ---- 触れたかの判定 ----

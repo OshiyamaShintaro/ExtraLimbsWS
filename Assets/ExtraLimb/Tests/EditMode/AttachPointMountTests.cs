@@ -188,13 +188,14 @@ namespace ExtraLimb.Tests.EditMode
         }
 
         // 2026-11-13：追加肢は生やした部位について動く。部位の骨を動かす・回すと、トラッカーを動かしていなくても
-        // 手先（の基準位置）と根元の座標の向きが、その骨から見て同じところに留まる
+        // 手先（の基準位置）と根元の座標の向きが、その骨から見て同じところに留まる（根元の向きを水平にそろえないとき）
         [TestCase("head", HumanBodyBones.Head, false)]
         [TestCase("head", HumanBodyBones.Head, true)]
         [TestCase("shoulder_top", HumanBodyBones.UpperChest, true)]
         [TestCase("flank", HumanBodyBones.UpperChest, true)]
         public void LimbFrame_FollowsAttachSiteBone(string id, HumanBodyBones bone, bool rotate)
         {
+            registry.LevelFrame = false;
             var (rig, mount) = CreateLimb(LimbSide.Right, id);
             mount.Step(0.01f);
             var site = body.Animator.GetBoneTransform(bone);
@@ -212,6 +213,32 @@ namespace ExtraLimb.Tests.EditMode
             Assert.That(error, Is.LessThan(1e-3f), $"部位から見た手先の基準位置のずれ {error * 100f:F1} cm");
             float angle = Quaternion.Angle(frameLocal, Quaternion.Inverse(site.rotation) * rig.Frame.rotation);
             Assert.That(angle, Is.LessThan(0.5f), $"部位から見た根元の座標の向きのずれ {angle:F1}°");
+        }
+
+        // 2026-12-03：根元の向きを水平にそろえる（既定）。部位の骨を前へ傾けても回しても、根元の座標の上は真上のまま、
+        // 前は骨の向きを上から見た向き（ヨー）だけについていく。付け根の位置は骨に付いたまま
+        [TestCase("head", HumanBodyBones.Head)]
+        [TestCase("shoulder_top", HumanBodyBones.UpperChest)]
+        [TestCase("flank", HumanBodyBones.UpperChest)]
+        public void LimbFrame_StaysLevel_FollowsHeadingOnly(string id, HumanBodyBones bone)
+        {
+            Assert.That(registry.LevelFrame, Is.True, "既定で水平にそろえる");
+            var (rig, mount) = CreateLimb(LimbSide.Right, id);
+            mount.Step(0.01f);
+            var site = body.Animator.GetBoneTransform(bone);
+            var frameBefore = rig.Frame.rotation;
+            Assert.That(ExtraLimb.Core.FrameLeveling.Tilt(frameBefore, Vector3.up), Is.LessThan(0.01f));
+            var jointLocal = site.InverseTransformPoint(rig.Frame.position);
+
+            site.rotation = Quaternion.AngleAxis(35f, Vector3.up) * Quaternion.AngleAxis(20f, Vector3.right) * site.rotation;
+            mount.Step(0.01f);
+
+            var frame = rig.Frame;
+            Assert.That(ExtraLimb.Core.FrameLeveling.Tilt(frame.rotation, Vector3.up), Is.LessThan(0.01f), "骨を前へ傾けても、根元の上は真上");
+            float turned = Vector3.SignedAngle(frameBefore * Vector3.forward, frame.rotation * Vector3.forward, Vector3.up);
+            Assert.That(turned, Is.EqualTo(35f).Within(1f), "上から見た向きは骨について回る");
+            float error = Vector3.Distance(site.InverseTransformPoint(frame.position), jointLocal);
+            Assert.That(error, Is.LessThan(1e-3f), $"付け根の位置は骨に付いたまま（ずれ {error * 100f:F1} cm）");
         }
 
         // 手首から見た目の中指の先（中指の第3関節の子）まで

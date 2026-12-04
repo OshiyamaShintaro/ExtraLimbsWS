@@ -3,7 +3,7 @@ using UnityEngine.XR;
 
 namespace ExtraLimb.Tracking
 {
-    /// <summary>コントローラーのトリガー・グリップの押し込み量（0〜1）と振動。</summary>
+    /// <summary>コントローラーのトリガー・グリップの押し込み量（0〜1）、A・X ボタン、振動。</summary>
     public interface IControllerInput
     {
         string Name { get; }
@@ -14,6 +14,9 @@ namespace ExtraLimb.Tracking
 
         /// <summary>中指のグリップ（0〜1）。</summary>
         float GetGrip(ControllerHand hand);
+
+        /// <summary>親指の下のボタン（右のコントローラーは A、左は X）を押しているか。</summary>
+        bool GetPrimaryButton(ControllerHand hand);
 
         /// <summary>短く振動させる。</summary>
         void Vibrate(ControllerHand hand, float amplitude, float seconds);
@@ -52,6 +55,9 @@ namespace ExtraLimb.Tracking
 
         public float GetGrip(ControllerHand hand) =>
             Device(hand).TryGetFeatureValue(CommonUsages.grip, out float value) ? value : 0f;
+
+        public bool GetPrimaryButton(ControllerHand hand) =>
+            Device(hand).TryGetFeatureValue(CommonUsages.primaryButton, out bool pressed) && pressed;
 
         public void Vibrate(ControllerHand hand, float amplitude, float seconds)
         {

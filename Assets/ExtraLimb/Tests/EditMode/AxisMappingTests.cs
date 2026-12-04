@@ -129,7 +129,9 @@ namespace ExtraLimb.Tests.EditMode
             Assert.That(InputChannelInfo.Describe(InputChannel.TwistRight), Is.EqualTo("右へひねる"));
             Assert.That(InputChannelInfo.Describe(InputChannel.TwistRight, -1f), Is.EqualTo("左へひねる"));
             Assert.That(InputChannelInfo.Describe(InputChannel.TiltForward, -1f), Is.EqualTo("後ろへ傾ける"));
-            Assert.That(InputChannelInfo.All.Length, Is.EqualTo(6));
+            Assert.That(InputChannelInfo.Describe(InputChannel.ExtendKnee, -1f), Is.EqualTo("膝を曲げる"));
+            // 並進3つ・回転3つ＋膝の曲げ伸ばし（2026-12-03）
+            Assert.That(InputChannelInfo.All.Length, Is.EqualTo(7));
         }
 
         [Test]

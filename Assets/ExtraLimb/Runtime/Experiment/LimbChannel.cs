@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ExtraLimb.Body;
 using ExtraLimb.Core;
 using ExtraLimb.Limb;
@@ -15,15 +16,17 @@ namespace ExtraLimb.Experiment
     public class LimbChannel
     {
         readonly LimbSession owner;
-        readonly float[] channelMin = new float[6], channelMax = new float[6];
+        readonly float[] channelMin = new float[InputChannelInfo.All.Length], channelMax = new float[InputChannelInfo.All.Length];
         bool recenterRequested = true, forwardRequested, wasInputValid;
         bool mountCompletedPending, geometryChanged, loadForwardPending;
+        bool gainsDirty = true;
+        string gainsReport = "";
         Transform targetMarker;
 
         // ログの再生（Step 4-4）：次の計算で使う、記録の基準姿勢と前の向き
-        bool restorePending, restoreRecentered, restoreHasForward;
+        bool restorePending, restoreRecentered, restoreHasForward, restoreHasKneeSegment;
         Pose restoreNeutral;
-        Vector3 restoreForward;
+        Vector3 restoreForward, restoreKneeSegment;
 
         public LimbSide Side { get; }
 
@@ -43,6 +46,9 @@ namespace ExtraLimb.Experiment
         public string ReferenceId { get; private set; }
         public string InputId { get; private set; }
 
+        /// <summary>膝の曲げ伸ばしに使っている足首のトラッカーのID（使っていなければ null）。</summary>
+        public string AnkleId { get; private set; }
+
         /// <summary>基準と入力の両方を追跡できているか。</summary>
         public bool IsInputValid { get; private set; }
 
@@ -57,6 +63,12 @@ namespace ExtraLimb.Experiment
 
         /// <summary>入力の6つの値の、Re-center からの最小・最大があるか。</summary>
         public bool HasChannelRange { get; private set; }
+
+        /// <summary>可動域から決めた軸ごとのゲイン（使っていなければ null。2026-12-02）。</summary>
+        public AxisGains Gains => Pipeline.AxisGains;
+
+        /// <summary>軸ごとのゲインを決めたときの警告（なければ空）。</summary>
+        public string GainWarnings { get; private set; } = "";
 
         /// <summary>Re-centerして、基準位置で腕を解いた直後。</summary>
         public event Action Recentered;
@@ -109,6 +121,25 @@ namespace ExtraLimb.Experiment
 
         internal void OnGeometryChanged() => geometryChanged = true;
 
+        /// <summary>次の計算で、軸ごとのゲインを決め直す（可動域・ターゲット・生やす位置・型が変わったとき）。</summary>
+        internal void InvalidateGains() => gainsDirty = true;
+
+        // 可動域とターゲットから軸ごとのゲインを決め、変わったら記録に残す
+        void UpdateGains()
+        {
+            gainsDirty = false;
+            var warnings = new List<string>();
+            var gains = owner.ComputeGains(this, warnings);
+            Pipeline.AxisGains = gains;
+            GainWarnings = string.Join("\n", warnings);
+            string report = gains != null ? gains.Describe() + (warnings.Count > 0 ? $"（警告：{string.Join("／", warnings)}）" : "") : "";
+            if (report == gainsReport) return;
+            gainsReport = report;
+            owner.Raise(SessionEventTypes.RangeGains, Subject, "gains", "", report,
+                gains != null ? $"{Label}の追加肢：可動域から決めたゲイン：{report}" : $"{Label}の追加肢：可動域から決めたゲインを使いません（共通のゲイン）",
+                ChangeOrigins.System);
+        }
+
         /// <summary>
         /// 動かすかどうか。止めると腕を隠し、再開すると Re-center する。
         /// 隠している間は骨が縮んでいて腕の長さを測れないので、出したときに届く範囲と基準位置を測り直す。
@@ -134,6 +165,8 @@ namespace ExtraLimb.Experiment
             Config = (newConfig ?? new LimbRuntimeConfig()).Clone();
             Config.grasp ??= new GraspTriggerConfig();
             Pipeline.Apply(Config);
+            // 入力の部位・型が変わると可動域（u）も変わるので、ゲインを決め直す
+            gainsDirty = true;
             if (Mount != null && Config.attachPointId != previousAttachPoint && !Mount.MountTo(Config.attachPointId))
                 Config.attachPointId = Mount.CurrentId;
         }
@@ -144,14 +177,17 @@ namespace ExtraLimb.Experiment
         /// ログの再生（Step 4-4）：次の計算で、記録した基準姿勢（基準から見た入力の姿勢）と前の向きをそのまま使う。
         /// 今の姿勢で Re-center するのではなく、記録した時点と同じ変位の 0 にする。recentered が false なら今の姿勢で Re-center する。
         /// </summary>
-        public void RestoreState(bool recentered, Pose neutralLocal, bool hasForward, Vector3 forward)
+        public void RestoreState(bool recentered, Pose neutralLocal, bool hasForward, Vector3 forward, bool hasKneeSegment = false, Vector3 kneeSegment = default)
         {
             restorePending = true;
             restoreRecentered = recentered;
             restoreNeutral = neutralLocal;
             restoreHasForward = hasForward;
             restoreForward = forward;
+            restoreHasKneeSegment = hasKneeSegment;
+            restoreKneeSegment = kneeSegment;
         }
+
         public void RequestRecordForward() => forwardRequested = true;
 
         /// <summary>入力の6つの値の、Re-center からの最小・最大（表示用の単位：並進 cm、回転 度）。</summary>
@@ -173,17 +209,18 @@ namespace ExtraLimb.Experiment
 
             AutoSelect(registry);
             bool recentered = false;
-            IsInputValid = TryGetPoses(registry, out var referencePose, out var inputPose);
+            IsInputValid = TryGetPoses(registry, out var referencePose, out var inputPose, out var anklePose);
             if (IsInputValid)
             {
                 if (restorePending)
                 {
-                    ApplyRestore(referencePose, inputPose);
+                    ApplyRestore(referencePose, inputPose, anklePose);
                     recentered = true;
                 }
-                else if (recenterRequested || !Pipeline.IsRecentered)
+                // 膝の曲げ伸ばしは Re-center 時のすねの線が要る（足首のトラッカーが後から見つかった、型を変えたときなど）
+                else if (recenterRequested || !Pipeline.IsRecentered || (anklePose.HasValue && !Pipeline.KneeExtension.HasNeutral))
                 {
-                    Pipeline.Recenter(referencePose, inputPose);
+                    Pipeline.Recenter(referencePose, inputPose, anklePose);
                     recenterRequested = false;
                     recentered = true;
                     Debug.Log($"[ExtraLimb] {Label}の追加肢：Re-center（基準 {ReferenceId}、入力 {InputId}）");
@@ -198,7 +235,9 @@ namespace ExtraLimb.Experiment
                     Pipeline.ResetFilter();
                 }
                 if (forwardRequested) RecordForward(referencePose, inputPose);
-                Pipeline.Step(referencePose, inputPose, Time.deltaTime);
+                // 軸ごとのゲインは、Re-center（楽な姿勢）・付け替えの終わり・可動域やターゲットが変わったときに、そのときの体の位置で決める
+                if (gainsDirty || recentered || notifyMount) UpdateGains();
+                Pipeline.Step(referencePose, inputPose, Time.deltaTime, anklePose);
                 if (recentered) HasChannelRange = false;
                 UpdateChannelRange(Pipeline.LastChannels);
             }
@@ -221,7 +260,7 @@ namespace ExtraLimb.Experiment
             LimbSolved?.Invoke();
         }
 
-        void ApplyRestore(Pose referencePose, Pose inputPose)
+        void ApplyRestore(Pose referencePose, Pose inputPose, Pose? anklePose)
         {
             restorePending = false;
             recenterRequested = false;
@@ -232,10 +271,18 @@ namespace ExtraLimb.Experiment
                 var neutralInput = new Pose(referencePose.position + referencePose.rotation * restoreNeutral.position,
                     referencePose.rotation * restoreNeutral.rotation);
                 Pipeline.Recenter(referencePose, neutralInput);
+                if (anklePose.HasValue)
+                {
+                    // すねの線も記録のとおりに。記録になければ、今の膝の角度を Re-center 時と同じとみなす（今のすねの線を腿の回転の分だけ戻す）
+                    var thigh = Pipeline.RotationInReference(Pipeline.Calibrator.Compute(referencePose, inputPose).rotation);
+                    Pipeline.KneeExtension.Recenter(restoreHasKneeSegment
+                        ? restoreKneeSegment
+                        : Quaternion.Inverse(thigh) * KneeExtensionEstimator.Segment(referencePose, inputPose, anklePose.Value));
+                }
             }
             else
             {
-                Pipeline.Recenter(referencePose, inputPose);
+                Pipeline.Recenter(referencePose, inputPose, anklePose);
             }
             if (!restoreHasForward || !Pipeline.BodyFrame.TrySetForward(restoreForward, 0.01f)) Pipeline.BodyFrame.ClearForward();
             ForwardSource = Pipeline.BodyFrame.HasForward ? "記録から" : "";
@@ -267,24 +314,44 @@ namespace ExtraLimb.Experiment
             }
         }
 
-        // Re-center のときに、左右の同じ部位のトラッカーを結ぶ線から前の向きを求める（2026-11-13）。組がなければ今の前の向きのまま。
+        // 左右の組から最後に求めた前の向き（すねの振りで測った前の向きを使っているときに、座り直し・付け間違いを見つけるため）
+        bool hasLastPairForward;
+        Vector3 lastPairForward;
+
+        // Re-center のときの前の向き。すねの振りで測った前の向き（2026-12-03）があればそれを使い、左右の組は付け間違いの確認にだけ使う。
+        // なければ、左右の同じ部位のトラッカーを結ぶ線から求める（2026-11-13）。組がなければ今の前の向きのまま。
         // 前回からの角度（度）を返す（求めなかったときと、前回がなかったときは 0）
         float ApplyForwardFromSides(Pose referencePose, out string pair)
         {
             pair = "";
-            if (!owner.AutoForwardFromSides) return 0f;
+            bool measured = owner.TryGetMeasuredForward(ReferenceId, out var calibration);
+            if (measured) UseForward(calibration.forward, MeasuredSourceText(calibration), "すねの振りで測った前の向きを使っています");
+            if (!owner.AutoForwardFromSides && !measured) return 0f;
             if (!owner.TryForwardFromSides(ReferenceId, referencePose, Pipeline.BodyFrame.Up, out var forward, out pair, out float separation))
             {
-                ForwardMessage = Pipeline.BodyFrame.HasForward
-                    ? "左右の同じ部位のトラッカーがそろっていないため、前の向きはそのまま使っています"
+                ForwardMessage = measured ? "すねの振りで測った前の向きを使っています"
+                    : Pipeline.BodyFrame.HasForward ? "左右の同じ部位のトラッカーがそろっていないため、前の向きはそのまま使っています"
                     : "左右の同じ部位のトラッカーがそろっていません。前の向きを F で記録してください";
                 return 0f;
+            }
+            // トラッカーの確認の直後は、直す前の向きと比べない
+            bool baselineReset = owner.ConsumeForwardBaselineReset();
+            if (measured)
+            {
+                // 測った前の向きはそのまま。左右の組の向きは、前回の組の向きと比べて（座り直し）、測った向きと比べて（ほぼ逆なら左右逆の付け間違い）知らせるだけ
+                float fromMeasured = Vector3.Angle(Pipeline.BodyFrame.Forward, Vector3.ProjectOnPlane(forward, Pipeline.BodyFrame.Up));
+                float pairChange = hasLastPairForward && !baselineReset ? Vector3.Angle(lastPairForward, forward) : 0f;
+                hasLastPairForward = true;
+                lastPairForward = forward;
+                ForwardMessage = $"すねの振りで測った前の向きを使っています（左右の{pair}を結ぶ線から求めた前とは {fromMeasured:F0}° 違います）";
+                return fromMeasured >= 90f ? fromMeasured : pairChange;
             }
             bool hadForward = Pipeline.BodyFrame.HasForward;
             var before = Pipeline.BodyFrame.Forward;
             if (!Pipeline.BodyFrame.TrySetForward(forward, 0.5f)) return 0f;
-            // トラッカーの確認の直後は、直す前の向きと比べない
-            bool compare = hadForward && !owner.ConsumeForwardBaselineReset();
+            hasLastPairForward = true;
+            lastPairForward = forward;
+            bool compare = hadForward && !baselineReset;
             var after = Pipeline.BodyFrame.Forward;
             float change = compare ? Vector3.Angle(before, after) : 0f;
             ForwardSource = $"左右の{pair}から自動";
@@ -295,6 +362,23 @@ namespace ExtraLimb.Experiment
             owner.Raise(SessionEventTypes.Forward, Subject, ReferenceId, hadForward ? VectorText(before) : "", VectorText(after),
                 $"{Label}の追加肢：{ForwardMessage}", ChangeOrigins.System);
             return change;
+        }
+
+        /// <summary>前の向き（基準の座標）を使う。すねの振りで測ったときなど、セッションから呼ぶ。</summary>
+        internal void UseForward(Vector3 forward, string source, string message)
+        {
+            if (!Pipeline.BodyFrame.TrySetForward(forward, 0.01f)) return;
+            ForwardSource = source;
+            ForwardMessage = message;
+        }
+
+        static string MeasuredSourceText(ForwardCalibration calibration)
+        {
+            string at = calibration.measuredAt ?? "";
+            int t = at.IndexOf('T');
+            string time = t >= 0 && at.Length >= t + 6 ? at.Substring(t + 1, 5) : "";
+            string who = string.IsNullOrEmpty(calibration.participantId) ? "" : $"{calibration.participantId}、";
+            return time.Length > 0 || who.Length > 0 ? $"すねの振りで測定（{who}{time}）" : "すねの振りで測定";
         }
 
         void AutoSelect(TrackerRegistry registry)
@@ -324,10 +408,11 @@ namespace ExtraLimb.Experiment
             loadForwardPending = false;
             Pipeline.BodyFrame.ClearForward();
             var bindings = owner.Bindings;
-            if (bindings != null && bindings.TryGetForward(ReferenceId, out var forward) && Pipeline.BodyFrame.TrySetForward(forward, 0.01f))
+            if (bindings != null && bindings.TryGetForwardCalibration(ReferenceId, out var calibration)
+                && Pipeline.BodyFrame.TrySetForward(calibration.forward, 0.01f))
             {
-                ForwardMessage = "保存した前の向きを使っています";
-                ForwardSource = "保存した向き";
+                ForwardMessage = calibration.IsMeasured ? "すねの振りで測った前の向きを使っています" : "保存した前の向きを使っています";
+                ForwardSource = calibration.IsMeasured ? MeasuredSourceText(calibration) : "保存した向き";
             }
             else
             {
@@ -336,9 +421,10 @@ namespace ExtraLimb.Experiment
             }
         }
 
-        bool TryGetPoses(TrackerRegistry registry, out Pose referencePose, out Pose inputPose)
+        bool TryGetPoses(TrackerRegistry registry, out Pose referencePose, out Pose inputPose, out Pose? anklePose)
         {
             referencePose = inputPose = default;
+            anklePose = null;
             var site = BodySites.OnSide(Config.inputSite, Side == LimbSide.Left);
             if (owner.IsSiteHeld(site))
             {
@@ -370,7 +456,55 @@ namespace ExtraLimb.Experiment
                 StatusMessage = $"{BodySiteNames.Japanese(Config.inputSite)}のトラッカーの追跡が切れています（手先は止めています）";
                 return false;
             }
+            if (!TryGetAnklePose(registry, input, inputPose, out anklePose)) return false;
             StatusMessage = "動作中";
+            return true;
+        }
+
+        // 膝の曲げ伸ばしを使う型なら、入力の膝と同じ側の足首のトラッカーの姿勢（使わない型なら null で true）
+        bool TryGetAnklePose(TrackerRegistry registry, ITrackedPoseSource input, Pose kneePose, out Pose? anklePose)
+        {
+            anklePose = null;
+            if (!Config.axisMapping.NeedsAnkle)
+            {
+                AnkleId = null;
+                return true;
+            }
+            var knee = input.Site != BodySite.Unknown ? input.Site : BodySites.OnSide(Config.inputSite, Side == LimbSide.Left);
+            var ankleSite = BodySites.AnkleBelow(knee);
+            if (ankleSite == BodySite.Unknown)
+            {
+                AnkleId = null;
+                StatusMessage = "膝の曲げ伸ばしの型は、入力が膝のときだけ使えます";
+                return false;
+            }
+            string ankleName = BodySiteNames.Japanese(ankleSite);
+            if (owner.IsSiteHeld(ankleSite))
+            {
+                AnkleId = null;
+                StatusMessage = $"{ankleName}はトラッカーなし（トラッカーの確認で「なし」にしました）。膝の曲げ伸ばしには{ankleName}のトラッカーが要ります";
+                return false;
+            }
+            var ankle = registry.FindBySite(ankleSite, input.Space);
+            AnkleId = ankle?.Id;
+            if (ankle == null)
+            {
+                StatusMessage = $"{ankleName}のトラッカーが見つかりません（膝の曲げ伸ばしを測るのに使います）";
+                return false;
+            }
+            if (!ankle.TryGetPose(out var pose))
+            {
+                StatusMessage = $"{ankleName}のトラッカーの追跡が切れています（膝の曲げ伸ばしに使います。手先は止めています）";
+                return false;
+            }
+            // 足首が膝のすぐそばにあるなら、部位の割り当てが違う（すねの線が決まらない）
+            float distance = Vector3.Distance(pose.position, kneePose.position);
+            if (distance < KneeExtensionEstimator.MinSegmentLength)
+            {
+                StatusMessage = $"{ankleName}のトラッカーが膝のトラッカーから {distance * 100f:F0} cm しか離れていません。部位の割り当てを確かめてください（膝の曲げ伸ばしに使います）";
+                return false;
+            }
+            anklePose = pose;
             return true;
         }
 

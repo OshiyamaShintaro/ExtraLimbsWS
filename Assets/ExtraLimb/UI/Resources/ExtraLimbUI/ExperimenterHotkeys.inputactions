@@ -249,6 +249,15 @@
                     "initialStateCheck": false
                 },
                 {
+                    "name": "CaptureRange",
+                    "type": "Button",
+                    "id": "3f1b7c2e-9a4d-4e6b-8c21-5d0e7a9b1c43",
+                    "expectedControlType": "Button",
+                    "processors": "",
+                    "interactions": "",
+                    "initialStateCheck": false
+                },
+                {
                     "name": "Rating",
                     "type": "Button",
                     "id": "acd74fb8-d935-447b-86b8-d09e9302fae4",
@@ -674,6 +683,17 @@
                     "processors": "",
                     "groups": "",
                     "action": "RedoCondition",
+                    "isComposite": false,
+                    "isPartOfComposite": false
+                },
+                {
+                    "name": "",
+                    "id": "b7e24d19-6c3a-4f85-9e02-1a8d5c7f3e60",
+                    "path": "<Keyboard>/b",
+                    "interactions": "",
+                    "processors": "",
+                    "groups": "",
+                    "action": "CaptureRange",
                     "isComposite": false,
                     "isPartOfComposite": false
                 },
