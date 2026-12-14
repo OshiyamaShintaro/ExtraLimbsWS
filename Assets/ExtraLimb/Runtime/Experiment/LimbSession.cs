@@ -995,7 +995,14 @@ namespace ExtraLimb.Experiment
                 ? $"反映しました（アバターの拡縮 {body.Calibration.AvatarScale:F2}）"
                 : $"範囲外です（身長 {BodyCalibration.MinHeight * 100f:F0}〜{BodyCalibration.MaxHeight * 100f:F0} cm、肩幅 {BodyCalibration.MinShoulderWidth * 100f:F0}〜{BodyCalibration.MaxShoulderWidth * 100f:F0} cm、" +
                   $"手の長さ {BodyCalibration.MinHandLength * 100f:F0}〜{BodyCalibration.MaxHandLength * 100f:F0} cm）";
-            if (ok) RaiseBodyChange(old);
+            if (ok)
+            {
+                RaiseBodyChange(old);
+                // 反映したことを、値が変わらなくても残す（参加者の体の寸法が記録に必ず残るように。2026-12-14）
+                var now = BodyValuesCm();
+                Raise(SessionEventTypes.Body, "session", "confirmed", "", $"{Number(now.height)} {Number(now.shoulder)} {Number(now.hand)}",
+                    $"体の寸法を反映しました：身長 {now.height:F1} cm、肩幅 {now.shoulder:F1} cm、手の長さ {now.hand:F1} cm（アバターの拡縮 {body.Calibration.AvatarScale:F3}）");
+            }
             return ok;
         }
 

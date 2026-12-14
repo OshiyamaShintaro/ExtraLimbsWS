@@ -80,7 +80,10 @@ namespace ExtraLimb.Experiment
         /// <summary>フレームCSVの各部位の列に入れるトラッカーが変わった（subject＝部位、new＝ID）。</summary>
         public const string TrackerMap = "tracker_map";
 
-        /// <summary>身長・肩幅を変えた（key＝height_cm / shoulder_width_cm）。</summary>
+        /// <summary>
+        /// 体の寸法（key＝height_cm / shoulder_width_cm / hand_length_cm：変えた値、seat_pelvis_cm：アバターを座り直させた）。
+        /// key＝confirmed は実験者パネルで体の寸法を「反映」した（値が変わらなくても出す。new＝身長 肩幅 手の長さ（cm）。2026-12-14）。
+        /// </summary>
         public const string Body = "body";
 
         /// <summary>掴んだ（key＝物の名前）。</summary>

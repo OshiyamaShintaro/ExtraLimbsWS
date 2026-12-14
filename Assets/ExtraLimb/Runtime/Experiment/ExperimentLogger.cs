@@ -200,6 +200,19 @@ namespace ExtraLimb.Experiment
 
         public void Dispose() => Close();
 
+        /// <summary>
+        /// session.json の参加者の体の寸法（cm）とアバターの拡縮を書き直す（2026-12-14）。confirmedAt が空でなければ「反映」した時刻も。
+        /// </summary>
+        public void UpdateBody(float heightCm, float shoulderWidthCm, float handLengthCm, float avatarScale, string confirmedAt = null)
+        {
+            info.bodyHeightCm = (float)Math.Round(heightCm, 2);
+            info.bodyShoulderWidthCm = (float)Math.Round(shoulderWidthCm, 2);
+            info.bodyHandLengthCm = (float)Math.Round(handLengthCm, 2);
+            info.avatarScale = (float)Math.Round(avatarScale, 4);
+            if (!string.IsNullOrEmpty(confirmedAt)) info.bodyConfirmedAt = confirmedAt;
+            if (frames != null) WriteSessionInfo();
+        }
+
         void WriteSessionInfo()
         {
             File.WriteAllText(Path.Combine(Directory, SessionFileName), JsonUtility.ToJson(info, true), Utf8);
@@ -233,6 +246,21 @@ namespace ExtraLimb.Experiment
         public int configRows;
         public string[] frameColumns = Array.Empty<string>();
         public string[] eventColumns = Array.Empty<string>();
+
+        /// <summary>参加者の身長（cm）。記録の始めと、体の寸法を変えたり反映したりしたときの値（2026-12-14）。</summary>
+        public float bodyHeightCm;
+
+        /// <summary>参加者の肩幅（cm）。</summary>
+        public float bodyShoulderWidthCm;
+
+        /// <summary>参加者の手の長さ（cm。手首から中指の先まで）。</summary>
+        public float bodyHandLengthCm;
+
+        /// <summary>身長から決めたアバターの拡縮。</summary>
+        public float avatarScale;
+
+        /// <summary>実験者パネルで体の寸法を「反映」した時刻（ISO 8601。この記録の間に反映していなければ空）。</summary>
+        public string bodyConfirmedAt = "";
 
         /// <summary>列の説明（単位や座標）。</summary>
         public string notes = "";

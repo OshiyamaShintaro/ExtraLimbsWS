@@ -56,6 +56,29 @@ namespace ExtraLimb.Tests.EditMode
         }
 
         [Test]
+        public void UpdateBody_WritesBodyDimensionsToSessionJson()
+        {
+            // 参加者の体の寸法を session.json にも残す（2026-12-14）。閉じた後も残る
+            string directory;
+            using (var logger = new ExperimentLogger(root, "body", Columns))
+            {
+                directory = logger.Directory;
+                logger.UpdateBody(172.5f, 39f, 18.5f, 0.958f);
+                var open = JsonUtility.FromJson<SessionInfo>(File.ReadAllText(Path.Combine(directory, ExperimentLogger.SessionFileName)));
+                Assert.That(open.bodyHeightCm, Is.EqualTo(172.5f).Within(1e-3f), "記録の途中でも書き出す");
+                Assert.That(open.bodyConfirmedAt, Is.Empty, "反映していなければ空");
+                logger.UpdateBody(172.5f, 39f, 18.5f, 0.958f, "2026-12-14T14:30:00+09:00");
+                logger.UpdateBody(173f, 39f, 18.5f, 0.96f);
+            }
+            var info = JsonUtility.FromJson<SessionInfo>(File.ReadAllText(Path.Combine(directory, ExperimentLogger.SessionFileName)));
+            Assert.That(info.bodyHeightCm, Is.EqualTo(173f).Within(1e-3f));
+            Assert.That(info.bodyShoulderWidthCm, Is.EqualTo(39f).Within(1e-3f));
+            Assert.That(info.bodyHandLengthCm, Is.EqualTo(18.5f).Within(1e-3f));
+            Assert.That(info.avatarScale, Is.EqualTo(0.96f).Within(1e-4f));
+            Assert.That(info.bodyConfirmedAt, Is.EqualTo("2026-12-14T14:30:00+09:00"), "後で値だけ変えても、反映した時刻は残る");
+        }
+
+        [Test]
         public void SameName_GetsNumberedFolder()
         {
             using (var first = new ExperimentLogger(root, "same", Columns))

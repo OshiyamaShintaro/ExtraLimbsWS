@@ -283,6 +283,7 @@ namespace ExtraLimb.Experiment
             string folder = Path.GetFileName(logger.Directory);
             Write(new SessionEvent(SessionEventTypes.LogStart, "session", origin, "folder", "", folder, $"記録を始めました：{logger.Directory}"));
             WriteSnapshot(SessionEventTypes.LogStart);
+            UpdateBodyInfo(null);
             UpdateTrackerMap();
             Notify("", $"記録開始：{folder}");
             Debug.Log($"[ExtraLimb] 記録を始めました：{logger.Directory}");
@@ -372,11 +373,23 @@ namespace ExtraLimb.Experiment
         void OnSessionEvent(SessionEvent e)
         {
             Write(e);
+            // 体の寸法を変えたり反映したりしたら、session.json の体の寸法も書き直す（2026-12-14）
+            if (e.type == SessionEventTypes.Body && e.key != "seat_pelvis_cm")
+                UpdateBodyInfo(e.key == "confirmed" ? DateTime.Now.ToString("o", CultureInfo.InvariantCulture) : null);
             // Re-center と前の記録のときも設定の全体（基準姿勢と前の向きを含む）を書く。ログの再生で同じ状態にするため（Step 4-4）
             if (e.type == SessionEventTypes.Recenter || e.type == SessionEventTypes.Forward) WriteSnapshot(e.type);
         }
 
         void OnRevised(string reason) => WriteSnapshot(reason);
+
+        // session.json に参加者の体の寸法（cm）とアバターの拡縮を書く。confirmedAt は「反映」した時刻（なければ null）
+        void UpdateBodyInfo(string confirmedAt)
+        {
+            if (!IsRecording || session == null || session.Body == null) return;
+            var calibration = session.Body.Calibration;
+            if (calibration == null) return;
+            logger.UpdateBody(calibration.Height * 100f, calibration.ShoulderWidth * 100f, calibration.HandLength * 100f, calibration.AvatarScale, confirmedAt);
+        }
 
         void Write(in SessionEvent e)
         {
