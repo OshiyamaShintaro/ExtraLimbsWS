@@ -90,9 +90,10 @@ namespace ExtraLimb.Experiment
                  "ふつうは楽な姿勢の側の余裕の分で、それより外に出る")]
         [SerializeField, Range(0f, 0.5f)] float restOutsideMargin = RangeGains.DefaultRestOutsideMargin;
         [Tooltip("左右の追加肢を出しているとき、ターゲットを左右で受け持つ（右の追加肢は正中より右と真ん中の列、左はその逆）。" +
-                 "ゲインはその範囲で決める。オフなら、どちらの追加肢もすべてのターゲットに届くゲイン（2026-12-09）")]
+                 "ゲインはその範囲で決める。オフなら、どちらの追加肢もすべてのターゲットに届くゲイン（2026-12-09）。" +
+                 "受け持つときは、左右の軸の内側の端（真ん中の列から反対側へ重なりの分の先）より内へは手先を動かさない（2026-12-14）")]
         [SerializeField] bool splitTargetsBySide = true;
-        [Tooltip("左右で受け持つときの重なり：真ん中の列から反対側へ、何 cm 先まで届くようにするか（2026-12-09）")]
+        [Tooltip("左右で受け持つときの重なり：真ん中の列から反対側へ、何 cm 先まで届くようにするか（2026-12-09）。そこより先へは手先を動かさない（2026-12-14）")]
         [SerializeField, Range(0f, 30f)] float sideOverlapCm = 5f;
 
         static readonly Color[] MarkerColors = { new Color(0.3f, 0.9f, 1f), new Color(1f, 0.45f, 0.85f) };
@@ -312,7 +313,10 @@ namespace ExtraLimb.Experiment
             bool mirror = BodySites.IsLeft(site) != BodySites.IsLeft(range.site);
             var axes = RangeCalibration.Axes(range, channel.Config.axisMapping, mirror);
             var goals = WristGoals(channel);
-            var gains = RangeGains.Compute(axes, channel.Pipeline.BasePosition, goals, reachFraction, restOutsideMargin, warnings);
+            // 左右で受け持つときは、左右の軸の反対側の追加肢の側（右の追加肢なら左）の端に余裕を取らず、そこで止める（2026-12-14）
+            int innerAxis = SplitsTargets(channel) ? 0 : -1;
+            var innerEnd = channel.Side == LimbSide.Left ? RangeEnd.High : RangeEnd.Low;
+            var gains = RangeGains.Compute(axes, channel.Pipeline.BasePosition, goals, reachFraction, restOutsideMargin, warnings, innerAxis, innerEnd);
             return gains.Any ? gains : null;
         }
 

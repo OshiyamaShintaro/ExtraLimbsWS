@@ -12,17 +12,22 @@ namespace ExtraLimb.Core
         High = 1,
     }
 
-    /// <summary>姿勢が決める、手先の軸（0=右、1=上、2=前）の端。</summary>
+    /// <summary>
+    /// 姿勢が決める、手先の軸（0=右、1=上、2=前）の端。widensNeutral なら、楽な姿勢が決めていた端を、この姿勢の位置まで広げる
+    /// （足首・膝の左右で、楽な姿勢が内側の端だったのを、脚を内側へ閉じた姿勢まで広げる。2026-12-14）。
+    /// </summary>
     [Serializable]
     public struct RangeEndEffect
     {
         public int axis;
         public RangeEnd end;
+        public bool widensNeutral;
 
-        public RangeEndEffect(int axis, RangeEnd end)
+        public RangeEndEffect(int axis, RangeEnd end, bool widensNeutral = false)
         {
             this.axis = axis;
             this.end = end;
+            this.widensNeutral = widensNeutral;
         }
     }
 
@@ -158,8 +163,10 @@ namespace ExtraLimb.Core
     /// <summary>
     /// 部位ごとの可動域を測る姿勢の並び（2026-12-02）。右の部位で書く（左の部位で動かす左の追加肢は、右で測った値を鏡に写して使う）。
     /// 楽な姿勢（1つ目）がどちらかの端になる軸は「片側」で、手先の休めの位置をターゲットの範囲の端より少し外にずらす（RangeGains）。
-    /// 足首・膝の左右は、正面（楽な姿勢）を左の端、足を床につけたまま脚を横（右）へ45°くらい開いた姿勢を右の端とする片側の軸
-    /// （2026-12-03。左へ振る姿勢は測らない。案内は足首も膝も同じ）。
+    /// 足首・膝の左右は、足を床につけたまま脚を内側（左）へ10°くらい閉じた姿勢を左の端、横（右）へ45°くらい開いた姿勢を右の端とする
+    /// （2026-12-14。案内は足首も膝も同じ）。楽な姿勢は両端の間で、両向き同じゲインにする（RangeAxis.proportional）。
+    /// 2026-12-03〜12-13 は内側へ閉じる姿勢を測らず、正面（楽な姿勢）を左の端とする片側の軸だった。その記録は今までどおり片側の軸として使う。
+    /// その前の「左へ45°振る」（ankle_left・knee_left）の記録は使わない。
     /// 肘は測らない（今のゲインのまま）。肩の x（上体のひねり）も測らない。
     /// 足首・膝は、楽な姿勢と膝を伸ばす姿勢で、すねの振りによる前の向きも測る（ForwardPoseRole。2026-12-03）。
     /// 前の向きを決めてから残りの姿勢を記録するので、膝を伸ばす姿勢は楽な姿勢のすぐ後に置く。
@@ -179,6 +186,8 @@ namespace ExtraLimb.Core
                 new RangeEndEffect(Y, RangeEnd.High), new RangeEndEffect(Z, RangeEnd.High)),
             new RangePose("ankle_right", "横へ45°開く", "足を床につけたまま、脚を横へ45°くらい開いてください", false,
                 new RangeEndEffect(X, RangeEnd.High)),
+            new RangePose("ankle_inward", "内側へ10°閉じる", "足を床につけたまま、脚を内側へ10°くらい閉じてください", false,
+                new RangeEndEffect(X, RangeEnd.Low, widensNeutral: true)),
         };
 
         static readonly RangePose[] Knee =
@@ -200,6 +209,8 @@ namespace ExtraLimb.Core
                 new RangeEndEffect(Y, RangeEnd.High)),
             new RangePose("knee_right", "横へ45°開く", "足を床につけたまま、脚を横へ45°くらい開いてください", false,
                 new RangeEndEffect(X, RangeEnd.High)),
+            new RangePose("knee_inward", "内側へ10°閉じる", "足を床につけたまま、脚を内側へ10°くらい閉じてください", false,
+                new RangeEndEffect(X, RangeEnd.Low, widensNeutral: true)),
         };
 
         static readonly RangePose[] Shoulder =
@@ -263,9 +274,11 @@ namespace ExtraLimb.Core
             { "shoulder_forward", "{0}肩をできるだけ前へ出してください" },
             { "shoulder_back", "{0}肩をできるだけ後ろへ引いてください" },
             { "ankle_right", "足を床につけたまま、{0}脚を{1}へ45°くらい開いてください" },
+            { "ankle_inward", "足を床につけたまま、{0}脚を内側へ10°くらい閉じてください" },
             { "knee_forward", "足を床につけたまま、{0}膝を前へ出してください" },
             { "knee_raise", "{0}膝を30°くらい持ち上げてください" },
             { "knee_right", "足を床につけたまま、{0}脚を{1}へ45°くらい開いてください" },
+            { "knee_inward", "足を床につけたまま、{0}脚を内側へ10°くらい閉じてください" },
         };
 
         /// <summary>
@@ -359,8 +372,14 @@ namespace ExtraLimb.Core
         /// <summary>楽な姿勢がどちらかの端になっているか（片側の軸）。</summary>
         public bool oneSided;
 
-        /// <summary>片側の軸で、楽な姿勢がどちらの端か。</summary>
+        /// <summary>片側の軸で、楽な姿勢がどちらの端か。広げた軸（proportional）では、広げる前に楽な姿勢だった端（内側）。</summary>
         public RangeEnd neutralEnd;
+
+        /// <summary>
+        /// 楽な姿勢が決めていた端（neutralEnd）を、反対へ動かす姿勢（脚を内側へ閉じる）で広げた軸か（2026-12-14。oneSided は false）。
+        /// 両向き同じゲインで、楽な姿勢の手先は両端の間の比の位置になる（RangeGains）。
+        /// </summary>
+        public bool proportional;
 
         /// <summary>低い端（左・下・手前）の姿勢の u。</summary>
         public float uLow;
@@ -372,6 +391,26 @@ namespace ExtraLimb.Core
         public string lowPose, highPose;
 
         public float U(RangeEnd end) => end == RangeEnd.Low ? uLow : uHigh;
+
+        /// <summary>その端の姿勢の名前。</summary>
+        public string PoseAt(RangeEnd end) => end == RangeEnd.Low ? lowPose : highPose;
+
+        /// <summary>
+        /// 楽な姿勢の側（neutralEnd）の端の u（片側の軸は 0）。広げた軸で、内側へ閉じた姿勢が反対の端と同じ向きに動いていれば 0 とみなす
+        /// （閉じられなかった。楽な姿勢が内側の端になる）。
+        /// </summary>
+        public float NearU
+        {
+            get
+            {
+                if (!proportional) return 0f;
+                float near = U(neutralEnd), far = U(neutralEnd == RangeEnd.Low ? RangeEnd.High : RangeEnd.Low);
+                return near * far > 0f ? 0f : near;
+            }
+        }
+
+        /// <summary>楽な姿勢から遠い側の端の u（片側の軸・広げた軸）。</summary>
+        public float FarU => U(neutralEnd == RangeEnd.Low ? RangeEnd.High : RangeEnd.Low);
     }
 
     /// <summary>可動域の記録から、手先の軸ごとの可動域を求める。</summary>
@@ -438,6 +477,13 @@ namespace ExtraLimb.Core
                 {
                     int axis = effect.axis;
                     var end = flipX && axis == 0 ? Opposite(effect.end) : effect.end;
+                    if (effect.widensNeutral)
+                    {
+                        // 楽な姿勢が決めていた端を、この姿勢（脚を内側へ閉じる）の位置まで広げる。楽な姿勢は先に並んでいる
+                        if (!axes[axis].oneSided || axes[axis].neutralEnd != end) continue;
+                        axes[axis].oneSided = false;
+                        axes[axis].proportional = true;
+                    }
                     if (end == RangeEnd.Low)
                     {
                         axes[axis].uLow = u[axis];
@@ -464,6 +510,8 @@ namespace ExtraLimb.Core
         /// <summary>
         /// 測った可動域が使えるか。測った向きの動きが minRange（m）より小さい、または両側の軸で楽な姿勢が両端の間にないときは false
         /// （error に測り直す姿勢を書く）。
+        /// 広げた軸（足首・膝の左右）は、外へ開く動きが minRange より小さいとき、内側へ閉じた姿勢が外へ minRange の半分より大きく動いているときに false。
+        /// 内側へ閉じる動きは小さくてもよい（足首は足を床につけたままではあまり動かない。小さければ楽な姿勢がほぼ内側の端になる）。
         /// </summary>
         public static bool Validate(SiteRange range, AxisMapping mapping, float minRange, out string error)
         {
@@ -480,12 +528,15 @@ namespace ExtraLimb.Core
             {
                 var a = axes[axis];
                 if (!a.calibrated) continue;
-                if (a.oneSided)
+                if (a.oneSided || a.proportional)
                 {
                     var moving = Opposite(a.neutralEnd);
                     float u = a.U(moving);
                     if (Mathf.Abs(u) < minRange)
-                        problems.Add($"{AxisName(axis)}：「{(moving == RangeEnd.Low ? a.lowPose : a.highPose)}」の動きが小さすぎます（{Cm(u)} cm）");
+                        problems.Add($"{AxisName(axis)}：「{a.PoseAt(moving)}」の動きが小さすぎます（{Cm(u)} cm）");
+                    float near = a.U(a.neutralEnd);
+                    if (a.proportional && near * u > 0f && Mathf.Abs(near) > minRange * 0.5f)
+                        problems.Add($"{AxisName(axis)}：「{a.PoseAt(a.neutralEnd)}」が「{a.PoseAt(moving)}」と同じ向きに動いています（{Cm(near)} cm、{Cm(u)} cm）");
                     continue;
                 }
                 bool small = false;

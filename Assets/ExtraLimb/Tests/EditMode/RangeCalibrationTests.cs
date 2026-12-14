@@ -12,7 +12,18 @@ namespace ExtraLimb.Tests.EditMode
     {
         const float Tol = 1e-5f;
 
-        static SiteRange Ankle(Vector3 extend, Vector3 right) => new SiteRange
+        // 内側へ10°閉じる（2026-12-14）：足首は足を床につけたままなので少しだけ（−3 cm）
+        static readonly Vector3 TypicalInward = new Vector3(-0.03f, 0f, 0f);
+
+        static SiteRange Ankle(Vector3 extend, Vector3 right, Vector3? inward = null)
+        {
+            var range = OldAnkle(extend, right);
+            range.poses.Add(new RangePoseRecord("ankle_inward", new InputChannels(inward ?? TypicalInward, Vector3.zero)));
+            return range;
+        }
+
+        // 内側へ閉じる姿勢を測る前（2026-12-03〜12-13）の記録
+        static SiteRange OldAnkle(Vector3 extend, Vector3 right) => new SiteRange
         {
             site = BodySite.RightAnkle,
             poses = new List<RangePoseRecord>
@@ -24,6 +35,8 @@ namespace ExtraLimb.Tests.EditMode
         };
 
         static SiteRange TypicalAnkle() => Ankle(new Vector3(0f, 0.2f, 0.3f), new Vector3(0.12f, 0f, 0f));
+
+        static SiteRange TypicalOldAnkle() => OldAnkle(new Vector3(0f, 0.2f, 0.3f), new Vector3(0.12f, 0f, 0f));
 
         // ---- 姿勢の並び ----
 
@@ -42,21 +55,25 @@ namespace ExtraLimb.Tests.EditMode
         }
 
         [Test]
-        public void Recipes_AnkleAndKnee_LeftEndIsNeutral_RightEndIs45Degrees()
+        public void Recipes_AnkleAndKnee_LateralFromInward10ToOutward45()
         {
-            // 足首・膝の左右：正面（楽な姿勢）が左の端、脚を横へ45°開いた姿勢が右の端。左へ振る姿勢はない（2026-12-03）
+            // 足首・膝の左右：脚を内側へ10°閉じた姿勢が左の端（楽な姿勢の端を広げる）、横へ45°開いた姿勢が右の端（2026-12-14）
             foreach (var site in new[] { BodySite.RightAnkle, BodySite.RightKnee })
             {
                 var poses = RangeRecipes.For(site);
                 var lowEnds = new List<string>();
+                var widening = new List<string>();
                 var highEnds = new List<string>();
                 foreach (var pose in poses)
                 foreach (var effect in pose.ends)
                 {
                     if (effect.axis != 0) continue;
                     (effect.end == RangeEnd.Low ? lowEnds : highEnds).Add(pose.id);
+                    if (effect.widensNeutral) widening.Add(pose.id);
                 }
-                Assert.That(lowEnds, Is.EqualTo(new[] { poses[0].id }), $"{site}：左の端は楽な姿勢だけ");
+                Assert.That(lowEnds, Is.EqualTo(new[] { poses[0].id, widening.Single() }), $"{site}：左の端は楽な姿勢を内側へ閉じた姿勢で広げる");
+                StringAssert.EndsWith("_inward", widening[0]);
+                Assert.That(poses.Last().id, Is.EqualTo(widening[0]), $"{site}：内側へ閉じるのは最後（横へ開いた次）");
                 Assert.That(highEnds.Count, Is.EqualTo(1), site.ToString());
                 StringAssert.EndsWith("_right", highEnds[0]);
             }
@@ -65,9 +82,32 @@ namespace ExtraLimb.Tests.EditMode
         // ---- 端の割り当て ----
 
         [Test]
-        public void Axes_AnkleWithIdentity_AllAxesOneSidedFromNeutral()
+        public void Axes_AnkleWithIdentity_LateralFromInwardToOutward_OthersOneSided()
         {
             var axes = RangeCalibration.Axes(TypicalAnkle(), AxisMapping.Identity, false);
+
+            Assert.That(axes[0].calibrated && axes[0].proportional && !axes[0].oneSided, Is.True, "左右：内側へ閉じた姿勢〜横へ開いた姿勢");
+            Assert.That(axes[0].neutralEnd, Is.EqualTo(RangeEnd.Low), "広げる前は楽な姿勢が左の端");
+            Assert.That(axes[0].uLow, Is.EqualTo(-0.03f).Within(Tol));
+            Assert.That(axes[0].uHigh, Is.EqualTo(0.12f).Within(Tol));
+            Assert.That(axes[0].lowPose, Is.EqualTo("内側へ10°閉じる"));
+            Assert.That(axes[0].NearU, Is.EqualTo(-0.03f).Within(Tol));
+            Assert.That(axes[0].FarU, Is.EqualTo(0.12f).Within(Tol));
+            for (int axis = 1; axis < 3; axis++)
+            {
+                Assert.That(axes[axis].calibrated && axes[axis].oneSided && !axes[axis].proportional, Is.True, RangeCalibration.AxisName(axis));
+                Assert.That(axes[axis].neutralEnd, Is.EqualTo(RangeEnd.Low));
+                Assert.That(axes[axis].uLow, Is.EqualTo(0f).Within(Tol));
+            }
+            Assert.That(axes[1].uHigh, Is.EqualTo(0.2f).Within(Tol));
+            Assert.That(axes[2].uHigh, Is.EqualTo(0.3f).Within(Tol));
+        }
+
+        [Test]
+        public void Axes_SavedBeforeInwardPose_AllAxesOneSidedFromNeutral()
+        {
+            // 内側へ閉じる姿勢を測る前（2026-12-13 まで）に保存した可動域：左右も今までどおり楽な姿勢が左の端
+            var axes = RangeCalibration.Axes(TypicalOldAnkle(), AxisMapping.Identity, false);
 
             for (int axis = 0; axis < 3; axis++)
             {
@@ -85,13 +125,20 @@ namespace ExtraLimb.Tests.EditMode
         public void Axes_OldRecordWithLeftPose_IgnoresIt()
         {
             // 前の並び（左へ45°あり）で保存した可動域も、左右は楽な姿勢〜横へ45°開いた姿勢として使う
-            var range = TypicalAnkle();
+            var range = TypicalOldAnkle();
             range.poses.Add(new RangePoseRecord("ankle_left", new InputChannels(new Vector3(-0.1f, 0f, 0f), Vector3.zero)));
             var axes = RangeCalibration.Axes(range, AxisMapping.Identity, false);
 
             Assert.That(axes[0].oneSided, Is.True);
             Assert.That(axes[0].uLow, Is.EqualTo(0f).Within(Tol));
             Assert.That(axes[0].uHigh, Is.EqualTo(0.12f).Within(Tol));
+
+            // 内側へ閉じる姿勢もあれば、左へ45°振った記録ではなく内側へ閉じた姿勢が左の端
+            range = TypicalAnkle();
+            range.poses.Add(new RangePoseRecord("ankle_left", new InputChannels(new Vector3(-0.1f, 0f, 0f), Vector3.zero)));
+            axes = RangeCalibration.Axes(range, AxisMapping.Identity, false);
+            Assert.That(axes[0].proportional, Is.True);
+            Assert.That(axes[0].uLow, Is.EqualTo(-0.03f).Within(Tol));
             Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out string error), Is.True, error);
         }
 
@@ -137,6 +184,7 @@ namespace ExtraLimb.Tests.EditMode
                     new RangePoseRecord("knee_raise", new InputChannels(new Vector3(0f, 0.08f, 0f), Vector3.zero)),
                     new RangePoseRecord("knee_extend", new InputChannels(Vector3.zero, new Vector3(-1f, 0f, 0f))),
                     new RangePoseRecord("knee_right", new InputChannels(new Vector3(0.1f, 0f, 0f), Vector3.zero)),
+                    new RangePoseRecord("knee_inward", new InputChannels(new Vector3(-0.04f, 0f, 0f), Vector3.zero)),
                 },
             };
             var axes = RangeCalibration.Axes(range, mapping, false);
@@ -144,7 +192,8 @@ namespace ExtraLimb.Tests.EditMode
             Assert.That(axes[2].oneSided, Is.True);
             Assert.That(axes[2].uHigh, Is.EqualTo(0.3f).Within(Tol));
             Assert.That(axes[1].uHigh, Is.EqualTo(0.08f).Within(Tol));
-            Assert.That(axes[0].oneSided && axes[0].neutralEnd == RangeEnd.Low, Is.True, "左右：正面が左の端");
+            Assert.That(axes[0].proportional && axes[0].neutralEnd == RangeEnd.Low, Is.True, "左右：内側へ閉じた姿勢が左の端");
+            Assert.That(axes[0].uLow, Is.EqualTo(-0.04f).Within(Tol));
             Assert.That(axes[0].uHigh, Is.EqualTo(0.1f).Within(Tol));
             Assert.That(RangeCalibration.Validate(range, mapping, RangeCalibration.DefaultMinRangeMeters, out string error), Is.True, error);
         }
@@ -173,6 +222,28 @@ namespace ExtraLimb.Tests.EditMode
             Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out string error), Is.False);
             StringAssert.Contains("左右", error);
             StringAssert.Contains("横へ45°開く", error);
+        }
+
+        [Test]
+        public void Validate_SmallInwardMovementIsAccepted()
+        {
+            // 内側へ閉じる動きは小さくてもよい（足首は足を床につけたままではあまり動かない。楽な姿勢がほぼ内側の端になる）
+            var range = Ankle(new Vector3(0f, 0.2f, 0.3f), new Vector3(0.12f, 0f, 0f), new Vector3(-0.004f, 0f, 0f));
+            Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out string error), Is.True, error);
+            // 少し外へずれた（閉じられなかった）くらいなら、楽な姿勢を内側の端とみなす
+            range = Ankle(new Vector3(0f, 0.2f, 0.3f), new Vector3(0.12f, 0f, 0f), new Vector3(0.005f, 0f, 0f));
+            Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out error), Is.True, error);
+            Assert.That(RangeCalibration.Axes(range, AxisMapping.Identity, false)[0].NearU, Is.EqualTo(0f));
+        }
+
+        [Test]
+        public void Validate_RejectsInwardPoseMovingOutward()
+        {
+            // 内側へ閉じるはずが外へ開いている（反対へ動かした、左右を取り違えた）
+            var range = Ankle(new Vector3(0f, 0.2f, 0.3f), new Vector3(0.12f, 0f, 0f), new Vector3(0.03f, 0f, 0f));
+            Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out string error), Is.False);
+            StringAssert.Contains("内側へ10°閉じる", error);
+            StringAssert.Contains("同じ向き", error);
         }
 
         static SiteRange Shoulder(float down) => new SiteRange
@@ -233,6 +304,10 @@ namespace ExtraLimb.Tests.EditMode
             range.poses.RemoveAt(2);
             Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out string error), Is.False);
             StringAssert.Contains("横へ45°開く", error);
+
+            // 新しく測るときは、内側へ閉じる姿勢も要る
+            Assert.That(RangeCalibration.Validate(TypicalOldAnkle(), AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out error), Is.False);
+            StringAssert.Contains("内側へ10°閉じる", error);
         }
 
         // ---- 左右の反転 ----
@@ -243,31 +318,52 @@ namespace ExtraLimb.Tests.EditMode
             var left = RangeCalibration.Axes(TypicalAnkle(), AxisMapping.Identity.Mirrored(), true);
 
             // 右の足首を右へ振った（+12 cm）のを鏡に写すと、左の足首を左へ振った動き（−12 cm）で、左の追加肢の低い端。
-            // 正面（楽な姿勢）は左の追加肢では右（高い）の端
-            Assert.That(left[0].oneSided, Is.True);
+            // 内側へ閉じた姿勢（右の足首では −3 cm）は、左の追加肢では右（高い）の端（+3 cm）
+            Assert.That(left[0].proportional, Is.True);
             Assert.That(left[0].neutralEnd, Is.EqualTo(RangeEnd.High));
             Assert.That(left[0].uLow, Is.EqualTo(-0.12f).Within(Tol));
-            Assert.That(left[0].uHigh, Is.EqualTo(0f).Within(Tol));
+            Assert.That(left[0].uHigh, Is.EqualTo(0.03f).Within(Tol));
             Assert.That(left[1].uHigh, Is.EqualTo(0.2f).Within(Tol));
             Assert.That(left[2].uHigh, Is.EqualTo(0.3f).Within(Tol));
             Assert.That(left[1].oneSided && left[2].oneSided, Is.True);
         }
 
         [Test]
+        public void Gains_AnkleInwardToOutward_OneGainAndRestBetween_LeftLimbMirrors()
+        {
+            // ターゲット（手首の位置）の x は −0.2〜+0.2。左右は内側へ閉じた姿勢（−3 cm）〜横へ開いた姿勢（+12 cm）、幅 15 cm の両端に 1.5 cm ずつ余裕
+            var targets = new List<Vector3> { new Vector3(-0.2f, 0f, 0.3f), new Vector3(0.2f, 0.2f, 0.5f) };
+            const float reach = RangeGains.DefaultReachFraction, margin = RangeGains.DefaultRestOutsideMargin;
+
+            var right = RangeGains.Compute(RangeCalibration.Axes(TypicalAnkle(), AxisMapping.Identity, false), Vector3.zero, targets, reach, margin);
+            Assert.That(right.gainPositive.x, Is.EqualTo(right.gainNegative.x), "両向き同じゲイン");
+            Assert.That(right.gainPositive.x, Is.EqualTo(0.4f / (0.8f * 0.15f)).Within(1e-4f));
+            Assert.That(right.Apply(Vector3.zero, new Vector3(-0.015f, 0f, 0f), 1f).x, Is.EqualTo(-0.2f).Within(Tol), "内側へ閉じた姿勢より 1.5 cm 外で左の端");
+            Assert.That(right.Apply(Vector3.zero, new Vector3(0.105f, 0f, 0f), 1f).x, Is.EqualTo(0.2f).Within(Tol), "横へ開いた姿勢より 1.5 cm 内で右の端");
+            Assert.That(right.restOffset.x, Is.EqualTo(-0.15f).Within(1e-4f), "楽な姿勢は、可動域の 1.5/12 の位置（範囲の左の端から 1/8）");
+            Assert.That(right.LimitSide(0), Is.EqualTo(0), "受け持たなければ止めない");
+
+            var left = RangeGains.Compute(RangeCalibration.Axes(TypicalAnkle(), AxisMapping.Identity.Mirrored(), true), Vector3.zero, targets, reach, margin);
+            Assert.That(left.Apply(Vector3.zero, new Vector3(0.015f, 0f, 0f), 1f).x, Is.EqualTo(0.2f).Within(Tol));
+            Assert.That(left.Apply(Vector3.zero, new Vector3(-0.105f, 0f, 0f), 1f).x, Is.EqualTo(-0.2f).Within(Tol));
+            Assert.That(left.restOffset.x, Is.EqualTo(0.15f).Within(1e-4f));
+        }
+
+        [Test]
         public void Gains_AnkleRightTurnReachesRightEdge_LeftLimbMirrors()
         {
-            // ターゲット（手首の位置）の x は −0.2〜+0.2。休めの手先は、右の追加肢では左の端の外、左の追加肢では右の端の外
+            // 内側へ閉じる姿勢を測る前の記録：ターゲット（手首の位置）の x は −0.2〜+0.2。休めの手先は、右の追加肢では左の端の外、左の追加肢では右の端の外
             var targets = new List<Vector3> { new Vector3(-0.2f, 0f, 0.3f), new Vector3(0.2f, 0.2f, 0.5f) };
             const float reach = RangeGains.DefaultReachFraction, margin = RangeGains.DefaultRestOutsideMargin;
 
             float near = RangeGains.EndSlack(reach), far = 1f - near;
-            var right = RangeGains.Compute(RangeCalibration.Axes(TypicalAnkle(), AxisMapping.Identity, false), Vector3.zero, targets, reach, margin);
+            var right = RangeGains.Compute(RangeCalibration.Axes(TypicalOldAnkle(), AxisMapping.Identity, false), Vector3.zero, targets, reach, margin);
             Assert.That(right.IsCalibrated(0), Is.True);
             Assert.That(right.Apply(Vector3.zero, Vector3.zero, 1f).x, Is.LessThan(-0.2f - margin * 0.4f), "正面＝左の端の外");
             Assert.That(right.Apply(Vector3.zero, new Vector3(near * 0.12f, 0f, 0f), 1f).x, Is.EqualTo(-0.2f).Within(Tol), "右へ45°の 10% で左の端（正面へ戻しきらなくても届く）");
             Assert.That(right.Apply(Vector3.zero, new Vector3(far * 0.12f, 0f, 0f), 1f).x, Is.EqualTo(0.2f).Within(Tol), "右へ45°の 90%（両端に 10% ずつ余裕）で右の端");
 
-            var left = RangeGains.Compute(RangeCalibration.Axes(TypicalAnkle(), AxisMapping.Identity.Mirrored(), true), Vector3.zero, targets, reach, margin);
+            var left = RangeGains.Compute(RangeCalibration.Axes(TypicalOldAnkle(), AxisMapping.Identity.Mirrored(), true), Vector3.zero, targets, reach, margin);
             Assert.That(left.Apply(Vector3.zero, Vector3.zero, 1f).x, Is.GreaterThan(0.2f + margin * 0.4f), "正面＝右の端の外");
             Assert.That(left.Apply(Vector3.zero, new Vector3(near * -0.12f, 0f, 0f), 1f).x, Is.EqualTo(0.2f).Within(Tol), "左へ45°の 10% で右の端");
             Assert.That(left.Apply(Vector3.zero, new Vector3(far * -0.12f, 0f, 0f), 1f).x, Is.EqualTo(-0.2f).Within(Tol), "左へ45°の 90% で左の端");
@@ -304,10 +400,12 @@ namespace ExtraLimb.Tests.EditMode
             run.Capture(new InputChannels(new Vector3(0f, 0.2f, 0.3f), Vector3.zero));
             Assert.That(run.Build("x"), Is.Null, "終わるまで作らない");
             run.Capture(new InputChannels(new Vector3(0.12f, 0f, 0f), Vector3.zero));
+            Assert.That(run.Current.id, Is.EqualTo("ankle_inward"), "横へ開いた次に内側へ閉じる");
+            run.Capture(new InputChannels(new Vector3(-0.03f, 0f, 0f), Vector3.zero));
             Assert.That(run.IsComplete, Is.True);
 
             var range = run.Build("2026-12-02T10:00:00");
-            Assert.That(range.poses.Count, Is.EqualTo(3));
+            Assert.That(range.poses.Count, Is.EqualTo(4));
             Assert.That(range.Find("ankle_extend").translation.y, Is.EqualTo(0.2f).Within(Tol));
             Assert.That(range.Find("ankle_right").translation.x, Is.EqualTo(0.12f).Within(Tol));
             run.Finish();
@@ -325,9 +423,9 @@ namespace ExtraLimb.Tests.EditMode
         {
             // 並進の型（トラッカーを腿に付ける）では膝を伸ばしても腿は動かないので、膝を前へ出す。すねを振る型は膝を伸ばす（2026-12-03）
             var translate = RangeRecipes.For(BodySite.RightKnee, AxisMapping.Identity).Select(p => p.id).ToArray();
-            Assert.That(translate, Is.EqualTo(new[] { "knee_down", "knee_forward", "knee_raise", "knee_right" }));
+            Assert.That(translate, Is.EqualTo(new[] { "knee_down", "knee_forward", "knee_raise", "knee_right", "knee_inward" }));
             var shin = RangeRecipes.For(BodySite.LeftKnee, KneeShin.Mirrored()).Select(p => p.id).ToArray();
-            Assert.That(shin, Is.EqualTo(new[] { "knee_down", "knee_extend", "knee_raise", "knee_right" }), "左の追加肢（鏡に写した型）でも同じ");
+            Assert.That(shin, Is.EqualTo(new[] { "knee_down", "knee_extend", "knee_raise", "knee_right", "knee_inward" }), "左の追加肢（鏡に写した型）でも同じ");
             Assert.That(RangeRecipes.For(BodySite.RightAnkle, KneeShin).Count, Is.EqualTo(RangeRecipes.For(BodySite.RightAnkle).Count), "足首は型によらない");
 
             var run = new RangeCalibrationRun();
@@ -347,6 +445,7 @@ namespace ExtraLimb.Tests.EditMode
                     new RangePoseRecord("knee_raise", new InputChannels(new Vector3(0f, 0.15f, 0f), Vector3.zero)),
                     new RangePoseRecord("knee_forward", new InputChannels(new Vector3(0f, 0.02f, 0.09f), Vector3.zero)),
                     new RangePoseRecord("knee_right", new InputChannels(new Vector3(0.2f, 0f, 0f), Vector3.zero)),
+                    new RangePoseRecord("knee_inward", new InputChannels(new Vector3(-0.05f, 0f, 0f), Vector3.zero)),
                 },
             };
             var axes = RangeCalibration.Axes(range, AxisMapping.Identity, false);
@@ -379,7 +478,7 @@ namespace ExtraLimb.Tests.EditMode
 
             // 並進の型の膝は、可動域では膝を前へ出すので、前の向きを測るときだけ膝を伸ばしてもらう（可動域の端は決めない）
             var withForward = RangeRecipes.For(BodySite.RightKnee, AxisMapping.Identity, true).Select(p => p.id).ToArray();
-            Assert.That(withForward, Is.EqualTo(new[] { "knee_down", "knee_extend_front", "knee_forward", "knee_raise", "knee_right" }));
+            Assert.That(withForward, Is.EqualTo(new[] { "knee_down", "knee_extend_front", "knee_forward", "knee_raise", "knee_right", "knee_inward" }));
             Assert.That(RangeRecipes.For(BodySite.RightKnee, AxisMapping.Identity).Select(p => p.id), Does.Not.Contain("knee_extend_front"),
                 "前の向きを測らなければ（足首のトラッカーがない）入れない");
             Assert.That(RangeRecipes.For(BodySite.RightKnee, KneeBend, true).Select(p => p.id), Does.Not.Contain("knee_extend_front"));
@@ -392,6 +491,7 @@ namespace ExtraLimb.Tests.EditMode
             run.Capture(new InputChannels(new Vector3(0f, 0.02f, 0.09f), Vector3.zero));
             run.Capture(new InputChannels(new Vector3(0f, 0.15f, 0f), Vector3.zero));
             run.Capture(new InputChannels(new Vector3(0.2f, 0f, 0f), Vector3.zero));
+            run.Capture(new InputChannels(new Vector3(-0.05f, 0f, 0f), Vector3.zero));
             var range = run.Build("2026-12-03T20:00:00");
             Assert.That(range, Is.Not.Null);
             Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out string error), Is.True, error);
@@ -408,7 +508,7 @@ namespace ExtraLimb.Tests.EditMode
         public void Axes_KneeBend_UsesKneeExtendWithExtension()
         {
             var poses = RangeRecipes.For(BodySite.RightKnee, KneeBend).Select(p => p.id).ToArray();
-            Assert.That(poses, Is.EqualTo(new[] { "knee_down", "knee_extend", "knee_raise", "knee_right" }));
+            Assert.That(poses, Is.EqualTo(new[] { "knee_down", "knee_extend", "knee_raise", "knee_right", "knee_inward" }));
 
             var range = new SiteRange
             {
@@ -420,6 +520,7 @@ namespace ExtraLimb.Tests.EditMode
                     // 膝を伸ばしても腿のトラッカーはほとんど動かないが、曲げ伸ばし（1.2 rad）で測れる
                     new RangePoseRecord("knee_extend", new InputChannels(new Vector3(0f, 0.005f, 0.01f), new Vector3(0.05f, 0f, 0f), 1.2f)),
                     new RangePoseRecord("knee_right", new InputChannels(new Vector3(0.2f, 0f, 0f), Vector3.zero)),
+                    new RangePoseRecord("knee_inward", new InputChannels(new Vector3(-0.05f, 0f, 0f), Vector3.zero)),
                 },
             };
             var axes = RangeCalibration.Axes(range, KneeBend, false);
@@ -469,7 +570,7 @@ namespace ExtraLimb.Tests.EditMode
             Assert.That(loaded.Count, Is.EqualTo(1));
             Assert.That(loaded[0].site, Is.EqualTo(BodySite.RightAnkle));
             Assert.That(loaded[0].measuredAt, Is.EqualTo("2026-12-02T10:00:00"));
-            Assert.That(loaded[0].poses.Count, Is.EqualTo(3));
+            Assert.That(loaded[0].poses.Count, Is.EqualTo(4));
             Assert.That(loaded[0].Find("ankle_extend").translation.z, Is.EqualTo(0.3f).Within(Tol));
             Assert.That(RangeCalibrationStore.FromJson(""), Is.Empty);
         }

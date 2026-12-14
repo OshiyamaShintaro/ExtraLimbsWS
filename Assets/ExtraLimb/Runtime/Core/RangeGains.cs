@@ -8,6 +8,7 @@ namespace ExtraLimb.Core
     /// <summary>
     /// 手先の軸ごと・向きごとの位置ゲインと、休めの位置のずれ（2026-12-02、可動域のキャリブレーション）。
     /// 位置制御で p_t = p_b + restOffset + Σ G_axis · u_axis（G は u_axis が 0 以上なら gainPositive、負なら gainNegative）。
+    /// limitSide の軸は、p_b + limitOffset より先へは動かさない（左右で受け持つときの内側の端。2026-12-14）。
     /// 測っていない軸（calibrated が false）は、今までどおり共通の位置ゲイン G_p を使う。
     /// </summary>
     [Serializable]
@@ -25,7 +26,20 @@ namespace ExtraLimb.Core
         /// <summary>休めの位置 p_b に足すずれ（片側の軸で、休めの位置をターゲットの範囲の端より外に出す）。</summary>
         public Vector3 restOffset;
 
+        /// <summary>
+        /// 軸ごとに、手先を止める側（0 なら止めない、−1 なら低い側＝左・下・手前へ、+1 なら高い側へ、limitOffset より先へは動かさない）。
+        /// 左右の追加肢でターゲットを受け持つときの左右の軸で、反対側の追加肢の側（内側の端）に使う（2026-12-14）。
+        /// </summary>
+        public int[] limitSide = new int[3];
+
+        /// <summary>止める位置（p_b からのずれ。limitSide が 0 でない軸だけ）。</summary>
+        public Vector3 limitOffset;
+
         public bool IsCalibrated(int axis) => calibrated != null && axis >= 0 && axis < calibrated.Length && calibrated[axis];
+
+        /// <summary>軸 axis で手先を止める側（−1・0・+1。測っていない軸は 0）。</summary>
+        public int LimitSide(int axis) =>
+            IsCalibrated(axis) && limitSide != null && axis < limitSide.Length ? Math.Sign(limitSide[axis]) : 0;
 
         public bool Any => IsCalibrated(0) || IsCalibrated(1) || IsCalibrated(2);
 
@@ -44,11 +58,20 @@ namespace ExtraLimb.Core
             {
                 float offset = IsCalibrated(axis) ? restOffset[axis] : 0f;
                 p[axis] += offset + GainFor(axis, u[axis], fallbackGain) * u[axis];
+                int side = LimitSide(axis);
+                if (side != 0)
+                {
+                    float limit = basePosition[axis] + limitOffset[axis];
+                    p[axis] = side < 0 ? Mathf.Max(p[axis], limit) : Mathf.Min(p[axis], limit);
+                }
             }
             return p;
         }
 
-        /// <summary>説明（右 +2.1／−1.8、上 3.2（休め −4.0 cm）など）。</summary>
+        static readonly string[] LowSideNames = { "左", "下", "手前" };
+        static readonly string[] HighSideNames = { "右", "上", "奥" };
+
+        /// <summary>説明（右 +2.1／−1.8、上 3.2（休め −4.0 cm）、左右 7.1（休め +3.3 cm、左は −28.0 cm まで）など）。</summary>
         public string Describe()
         {
             var parts = new List<string>();
@@ -58,13 +81,19 @@ namespace ExtraLimb.Core
                 string gains = Mathf.Approximately(gainPositive[axis], gainNegative[axis])
                     ? F(gainPositive[axis])
                     : $"＋側 {F(gainPositive[axis])}／−側 {F(gainNegative[axis])}";
-                string rest = Mathf.Abs(restOffset[axis]) > 1e-4f ? $"（休め {(restOffset[axis] * 100f).ToString("+0.0;-0.0", CultureInfo.InvariantCulture)} cm）" : "";
-                parts.Add($"{RangeCalibration.AxisName(axis)} {gains}{rest}");
+                var notes = new List<string>();
+                if (Mathf.Abs(restOffset[axis]) > 1e-4f) notes.Add($"休め {Cm(restOffset[axis])} cm");
+                int side = LimitSide(axis);
+                if (side != 0) notes.Add($"{(side < 0 ? LowSideNames[axis] : HighSideNames[axis])}は {Cm(limitOffset[axis])} cm まで");
+                string note = notes.Count > 0 ? $"（{string.Join("、", notes)}）" : "";
+                parts.Add($"{RangeCalibration.AxisName(axis)} {gains}{note}");
             }
             return parts.Count > 0 ? string.Join("、", parts) : "なし";
         }
 
         static string F(float value) => value.ToString("0.00", CultureInfo.InvariantCulture);
+
+        static string Cm(float meters) => (meters * 100f).ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -81,6 +110,11 @@ namespace ExtraLimb.Core
     /// <item>片側の軸（楽な姿勢が端）：楽な姿勢に近い側の端のターゲットに可動域の 10%、遠い側の端に 90% で届くゲイン（両向き同じ）。
     /// 休めの位置は近い側の端より外になる（既定なら、範囲の幅の 1/8 外）。足を床へ下ろしきらない、正面へ戻しきらないなど、楽な姿勢へぴったり戻らなくても近い側の端に届く。
     /// 外に出る量が範囲の幅×restOutsideMargin より小さければ（reachFraction が 1 に近いとき）、休めの位置をその分だけ外に出し、遠い側の端に可動域の (1 − 余裕) 倍で届くゲイン。</item>
+    /// <item>広げた軸（足首・膝の左右。楽な姿勢が内側の端だったのを、脚を内側へ閉じた姿勢まで広げた。2026-12-14）：内側へ閉じた姿勢から外へ開いた姿勢までを1つのゲインで
+    /// ターゲットの範囲に合わせる（両端に可動域の幅の 10% ずつ余裕）。休めの位置は、楽な姿勢が両端の間にある比の位置になる。</item>
+    /// <item>左右の追加肢でターゲットを受け持つときの左右の軸（innerAxis。2026-12-14）：反対側の追加肢の側（innerEnd）の端は、真ん中の列から反対側へ重なりの分だけ
+    /// 先にあり、その分が余裕になるので、可動域の余裕は取らない。内側の端の姿勢（片側の軸なら楽な姿勢）で内側の端に、外側の端の姿勢より 10% 手前で外側の端に届く1つのゲイン。
+    /// 内側の端より先へは手先を動かさない（AxisGains.limitSide）。左右の手先が届く範囲の重なりは、真ん中の列の両側の重なりの分までになる。</item>
     /// </list>
     /// </summary>
     public static class RangeGains
@@ -137,10 +171,12 @@ namespace ExtraLimb.Core
         /// ゲインを決める。axes は RangeCalibration.Axes の結果、basePosition は休めの位置 p_b、
         /// targets はターゲットの位置（ふつうは WristGoalFor で求めた、指先がターゲットに来る手首の位置。どれも追加肢の根元の座標）。
         /// reachFraction は可動域のうちターゲットの範囲に使う割合（両端に (1 − reachFraction)/2 ずつ余裕を残す）。
+        /// innerAxis は左右の追加肢でターゲットを受け持つときの左右の軸（受け持たなければ −1）、innerEnd はその軸で反対側の追加肢の側の端
+        /// （右の追加肢なら Low、左なら High）。その端には可動域の余裕を取らず、その端より先へは手先を動かさない。
         /// 使えない軸は calibrated を false にし、warnings に理由を足す。
         /// </summary>
         public static AxisGains Compute(RangeAxis[] axes, Vector3 basePosition, IReadOnlyList<Vector3> targets,
-            float reachFraction, float restOutsideMargin, List<string> warnings = null)
+            float reachFraction, float restOutsideMargin, List<string> warnings = null, int innerAxis = -1, RangeEnd innerEnd = RangeEnd.Low)
         {
             var gains = new AxisGains();
             if (axes == null || targets == null || targets.Count == 0) return gains;
@@ -166,7 +202,33 @@ namespace ExtraLimb.Core
                 }
                 float rest = basePosition[axis];
                 float gainPositive, gainNegative;
-                if (a.oneSided)
+                bool inner = axis == innerAxis;
+                bool innerIsNear = inner && (a.oneSided || a.proportional) && a.neutralEnd == innerEnd;
+                if (a.proportional || innerIsNear)
+                {
+                    // 内側の端の姿勢（片側の軸は楽な姿勢）から外側の端の姿勢までを、1つのゲインでターゲットの範囲に合わせる
+                    float uNear = a.NearU, width = a.FarU - uNear;
+                    if (Mathf.Abs(width) < 1e-5f)
+                    {
+                        warnings?.Add($"{name}：可動域がないため、ゲインを決めません");
+                        continue;
+                    }
+                    float nearEdge = a.neutralEnd == RangeEnd.Low ? eLow : eHigh;
+                    float farEdge = a.neutralEnd == RangeEnd.Low ? eHigh : eLow;
+                    if (innerIsNear)
+                    {
+                        // 受け持つときの内側の端：重なりの分が余裕になるので、内側の端の姿勢でちょうど内側の端に届く
+                        gainPositive = gainNegative = (farEdge - nearEdge) / ((1f - slack) * width);
+                        rest = nearEdge - gainPositive * uNear;
+                    }
+                    else
+                    {
+                        // 両端の姿勢より可動域の幅の slack 倍だけ内で、両端に届く
+                        gainPositive = gainNegative = (farEdge - nearEdge) / (reach * width);
+                        rest = nearEdge - gainPositive * (uNear + slack * width);
+                    }
+                }
+                else if (a.oneSided)
                 {
                     var moving = RangeCalibration.Opposite(a.neutralEnd);
                     float u = a.U(moving);
@@ -223,6 +285,12 @@ namespace ExtraLimb.Core
                 gains.gainPositive[axis] = gainPositive;
                 gains.gainNegative[axis] = gainNegative;
                 gains.restOffset[axis] = rest - basePosition[axis];
+                if (inner)
+                {
+                    // 反対側の追加肢の側の端より先へは動かさない
+                    gains.limitSide[axis] = innerEnd == RangeEnd.Low ? -1 : 1;
+                    gains.limitOffset[axis] = (innerEnd == RangeEnd.Low ? eLow : eHigh) - basePosition[axis];
+                }
             }
             return gains;
         }
