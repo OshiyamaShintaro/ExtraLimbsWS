@@ -25,6 +25,7 @@ namespace ExtraLimb.Limb
     /// ターゲットは「根元の座標」で受け取る：原点は上腕の付け根、軸の向きは体と同じ（x=右、y=上、z=前）。
     /// Tポーズのときに体の向きとそろうように、起動時に骨の向きとの差を覚える。
     /// 手先の既定位置と肘の向きは、x を「外向きが正」で書き、左の肢では左右を反転して使う。
+    /// 手のひらは、腕を解いた後に前腕をひねって決めた向きに向ける（PalmOrientation、2026-12-13。既定は下向き）。
     /// どこからも動かされないフレームは、手首を既定位置に置く（モデルの初期姿勢のまま腕が突き出ないように）。
     /// Attach Point を付け替えるときは LimbMountController が SetMountPose() で付け根の位置と根元の座標の向きを与える
     /// （鎖骨の骨を動かして、上腕の付け根をその位置に置く。鎖骨には頂点がないので見た目は変わらない）。
@@ -62,6 +63,13 @@ namespace ExtraLimb.Limb
         [SerializeField] float maxReachRatio = 0.95f;
         [SerializeField] float minReach = 0.12f;
 
+        [Header("手のひらの向き（2026-12-13）")]
+        [Tooltip("腕を解いた後、前腕をその長さの軸のまわりにひねって、手のひらを下の角度の向きに向ける（手首の位置は変わらない）。オフなら前腕の延長のまま（手のひらがほぼ外を向く）")]
+        [SerializeField] bool orientPalm = true;
+        [Tooltip("手のひらの向き（度）。0＝下、90＝内側（体の正中の側）、−90＝外側。根元の座標で決め、左の肢では左右を反転する")]
+        [Range(-90f, 180f)]
+        [SerializeField] float palmAngle = 0f;
+
         const float FallbackTipDistance = 0.08f;
         const float HiddenScale = 1e-4f;
 
@@ -70,6 +78,9 @@ namespace ExtraLimb.Limb
         Quaternion frameOffset = Quaternion.identity;
         Vector3 tipLocal;
         Vector3 tipDirectionLocal = Vector3.forward;
+        // 手のひらの向き（手の骨の座標。指の付け根の骨から求める。骨がなければ向きを変えない）
+        Vector3 palmNormalLocal;
+        bool hasPalm;
         Transform visibilityBone;
         Vector3 visibilityBoneScale = Vector3.one;
         Vector3 handBaseScale = Vector3.one;
@@ -116,6 +127,26 @@ namespace ExtraLimb.Limb
                 ApplyVisibility();
             }
         }
+        /// <summary>手のひらを決めた向きに向けるか（前腕をひねる）。</summary>
+        public bool OrientPalm
+        {
+            get => orientPalm;
+            set => orientPalm = value;
+        }
+
+        /// <summary>手のひらの向き（度）。0＝下、90＝内側、−90＝外側（左の肢では左右を反転）。</summary>
+        public float PalmAngle
+        {
+            get => palmAngle;
+            set => palmAngle = Mathf.Clamp(value, -90f, 180f);
+        }
+
+        /// <summary>手のひらの向きを求められたか（指の付け根の骨があるか）。</summary>
+        public bool HasPalm => hasPalm;
+
+        /// <summary>今の手のひらの向き（ワールド座標の単位ベクトル。手の甲から手のひらへ）。求められなければゼロ。</summary>
+        public Vector3 PalmNormal => initialized && hasPalm ? hand.TransformDirection(palmNormalLocal).normalized : Vector3.zero;
+
         public Transform UpperArm => upperArm;
         public Transform Forearm => forearm;
         public Transform Hand => hand;
@@ -296,6 +327,21 @@ namespace ExtraLimb.Limb
                 tipDirectionLocal = hand.InverseTransformDirection(direction);
             }
 
+            // 手のひらの向き：人差し指・中指・小指の付け根から（モデルの骨の名前。なければ手のひらの向きは変えない）
+            var index1 = FindBone(bonePrefix + sideName + "HandIndex1");
+            var middle1 = FindBone(bonePrefix + sideName + "HandMiddle1");
+            var pinky1 = FindBone(bonePrefix + sideName + "HandPinky1");
+            hasPalm = false;
+            if (index1 != null && middle1 != null && pinky1 != null)
+            {
+                var palm = PalmOrientation.Normal(hand.position, middle1.position, index1.position, pinky1.position, side == LimbSide.Left);
+                if (palm != Vector3.zero)
+                {
+                    palmNormalLocal = hand.InverseTransformDirection(palm);
+                    hasPalm = true;
+                }
+            }
+
             solver = new FinalIKLimbSolver();
             if (!solver.Initiate(avatarRoot, upperArm, forearm, hand))
             {
@@ -342,6 +388,22 @@ namespace ExtraLimb.Limb
             if (!initialized) return;
             lastSolveFrame = Time.frameCount;
             solver.Solve(targetWorld, FrameToWorld(BendHint), weight);
+            ApplyPalmOrientation(weight);
+        }
+
+        // 手のひらを決めた向きに向ける：前腕をその長さの軸（肘→手首）のまわりにひねる。手首は軸の上にあるので動かない。
+        // IK は毎フレーム既定の姿勢に戻してから解く（FixTransforms）ので、ひねりは積み重ならない
+        void ApplyPalmOrientation(float weight)
+        {
+            if (!orientPalm || !hasPalm || weight <= 0f) return;
+            var axis = hand.position - forearm.position;
+            if (axis.sqrMagnitude < 1e-10f) return;
+            var rotation = Frame.rotation;
+            var desired = rotation * Mirror(PalmOrientation.DesiredLocal(palmAngle));
+            var fallback = rotation * Mirror(PalmOrientation.FallbackLocal(palmAngle));
+            float angle = PalmOrientation.TwistAngle(axis, hand.TransformDirection(palmNormalLocal), desired, fallback);
+            if (Mathf.Abs(angle) < 1e-3f) return;
+            forearm.rotation = Quaternion.AngleAxis(angle * Mathf.Clamp01(weight), axis.normalized) * forearm.rotation;
         }
 
         /// <summary>手首を根元の座標の点へ動かす。</summary>

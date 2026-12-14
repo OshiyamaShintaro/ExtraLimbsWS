@@ -10,7 +10,7 @@ namespace ExtraLimb.Tests.EditMode
         GameObject root;
         Transform spine2, upperArm, forearm, hand;
 
-        ExtraLimbRig CreateRig(LimbSide side, bool withFingerBones = false)
+        ExtraLimbRig CreateRig(LimbSide side, bool withFingerBones = false, bool withPalmBones = false)
         {
             float s = side == LimbSide.Right ? 1f : -1f;
             string name = side == LimbSide.Right ? "Right" : "Left";
@@ -31,6 +31,15 @@ namespace ExtraLimb.Tests.EditMode
             else
             {
                 Bone($"sub_{name}HandMiddle4_end", hand, hand.position + direction * 0.18f);
+            }
+            if (withPalmBones)
+            {
+                // 指の付け根（手のひらは、モデルと同じく初めは外を向く）
+                var outward = Vector3.ProjectOnPlane(Vector3.right * s, direction).normalized;
+                var across = side == LimbSide.Left ? Vector3.Cross(direction, outward) : Vector3.Cross(outward, direction);
+                Bone($"sub_{name}HandIndex1", hand, hand.position + direction * 0.09f + across * 0.02f);
+                Bone($"sub_{name}HandMiddle1", hand, hand.position + direction * 0.095f);
+                Bone($"sub_{name}HandPinky1", hand, hand.position + direction * 0.085f - across * 0.02f);
             }
 
             var rig = root.AddComponent<ExtraLimbRig>();
@@ -212,6 +221,65 @@ namespace ExtraLimb.Tests.EditMode
             Assert.That(rig.UnscaledHandLength, Is.EqualTo(0.28f).Within(1e-4f), "アバターを2倍にすると、拡縮しない手も2倍");
             Assert.That(Vector3.Distance(hand.position, rig.ContactPoint), Is.EqualTo(0.07f).Within(1e-3f), "アバターを拡縮しても、手は入れた長さ");
             Assert.That(hand.localScale.x, Is.EqualTo(0.25f).Within(1e-4f));
+        }
+
+        // 手のひらの向き（2026-12-13）：腕を解いた後に前腕をひねって、手のひらを下へ向ける。手首は動かない
+        [TestCase(LimbSide.Right)]
+        [TestCase(LimbSide.Left)]
+        public void Palm_FacesDown_AndWristStaysOnTarget(LimbSide side)
+        {
+            var rig = CreateRig(side, withPalmBones: true);
+            Assert.That(rig.HasPalm, Is.True);
+            var target = rig.RestHandPosition;
+            rig.SolveLocal(target);
+
+            TestMath.AreClose(rig.FrameToWorld(target), hand.position, 1e-3f, "手首はターゲットのまま");
+            var axis = hand.position - forearm.position;
+            var down = rig.Frame.rotation * Vector3.down;
+            Assert.That(Vector3.Angle(Vector3.ProjectOnPlane(rig.PalmNormal, axis), Vector3.ProjectOnPlane(down, axis)), Is.LessThan(1f),
+                "前腕に垂直な面で、手のひらが下を向く");
+        }
+
+        [TestCase(LimbSide.Right)]
+        [TestCase(LimbSide.Left)]
+        public void Palm_Angle90_FacesInward(LimbSide side)
+        {
+            var rig = CreateRig(side, withPalmBones: true);
+            rig.PalmAngle = 90f;
+            rig.SolveLocal(rig.RestHandPosition);
+
+            var axis = hand.position - forearm.position;
+            var inward = rig.Frame.rotation * rig.Mirror(Vector3.left);
+            Assert.That(Vector3.Angle(Vector3.ProjectOnPlane(rig.PalmNormal, axis), Vector3.ProjectOnPlane(inward, axis)), Is.LessThan(1f),
+                "手のひらが内側（体の正中の側）を向く");
+        }
+
+        [Test]
+        public void Palm_DoesNotAccumulateOverSolves()
+        {
+            var rig = CreateRig(LimbSide.Right, withPalmBones: true);
+            rig.SolveLocal(new Vector3(0.15f, 0.05f, 0.35f));
+            var first = rig.PalmNormal;
+            var firstForearm = forearm.rotation;
+            for (int i = 0; i < 5; i++) rig.SolveLocal(new Vector3(0.15f, 0.05f, 0.35f));
+            TestMath.AreClose(first, rig.PalmNormal, 1e-4f, "同じターゲットなら同じ向き");
+            Assert.That(Quaternion.Angle(firstForearm, forearm.rotation), Is.LessThan(0.01f), "前腕のひねりが積み重ならない");
+        }
+
+        [Test]
+        public void Palm_Off_LeavesForearmAsSolved()
+        {
+            var rig = CreateRig(LimbSide.Right, withPalmBones: true);
+            rig.OrientPalm = false;
+            rig.SolveLocal(rig.RestHandPosition);
+            var untwisted = forearm.rotation;
+            rig.OrientPalm = true;
+            rig.SolveLocal(rig.RestHandPosition);
+            var axis = (hand.position - forearm.position).normalized;
+            var delta = forearm.rotation * Quaternion.Inverse(untwisted);
+            delta.ToAngleAxis(out float angle, out var deltaAxis);
+            Assert.That(angle, Is.GreaterThan(1f), "向きを変えるときは前腕をひねる");
+            Assert.That(Mathf.Abs(Vector3.Dot(deltaAxis.normalized, axis)), Is.GreaterThan(0.999f), "ひねりは前腕の長さの軸のまわり");
         }
 
         [TestCase(LimbSide.Right)]
