@@ -14,7 +14,8 @@ namespace ExtraLimb.Tracking.Meta
 
     /// <summary>
     /// OVRCameraRig のアンカー（頭・左手・右手）の姿勢を返すソース。姿勢はワールド座標（Questの空間）。
-    /// 手はコントローラーとハンドトラッキングのどちらで追跡していてもよい。
+    /// 手はコントローラーとハンドトラッキングのどちらで追跡していてもよい。ハンドトラッキング（素手）のときは、アンカーは手首の関節の姿勢で
+    /// コントローラーと向きの約束が 90° 違うので、その手でコントローラーを握ったときの姿勢に直して返す（HandPoseConvention。2026-12-14）。
     /// 追跡中かどうかは、Unity の XR 入力（OpenXR）と OVR の両方で確かめ、どちらかが追跡中なら追跡中とする。
     /// アンカーは OVRCameraRig が起動時に用意するので、使うたびに OVRCameraRig から取り出す。
     /// </summary>
@@ -71,7 +72,38 @@ namespace ExtraLimb.Tracking.Meta
                 return false;
             }
             pose = new Pose(anchor.position, anchor.rotation);
+            if (Device != OVRDevice.Head && IsHandTracking) pose = HandPoseConvention.FromHandTracking(pose, Device == OVRDevice.LeftHand);
             return true;
+        }
+
+        /// <summary>
+        /// この手を今ハンドトラッキング（素手）で追跡しているか。OVRCameraRig がアンカーに使う機器と同じ選び方
+        /// （OVRInput の手ごとの機器。なければ手、コントローラーの順に、位置が有効なもの）。頭なら false。
+        /// </summary>
+        public bool IsHandTracking
+        {
+            get
+            {
+                if (Device == OVRDevice.Head) return false;
+                bool left = Device == OVRDevice.LeftHand;
+                try
+                {
+                    var hand = left ? OVRInput.Controller.LHand : OVRInput.Controller.RHand;
+                    var touch = left ? OVRInput.Controller.LTouch : OVRInput.Controller.RTouch;
+                    var active = OVRInput.GetActiveControllerForHand(left ? OVRInput.Handedness.LeftHanded : OVRInput.Handedness.RightHanded);
+                    if (active == OVRInput.Controller.None)
+                    {
+                        if (OVRInput.GetControllerPositionValid(hand)) active = hand;
+                        else if (OVRInput.GetControllerPositionValid(touch)) active = touch;
+                    }
+                    return active == hand;
+                }
+                catch (System.Exception)
+                {
+                    // OVRManager の初期化前などは、コントローラーとして扱う
+                    return false;
+                }
+            }
         }
 
         public bool IsTracked()

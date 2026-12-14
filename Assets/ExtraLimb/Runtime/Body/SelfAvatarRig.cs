@@ -26,7 +26,8 @@ namespace ExtraLimb.Body
         [Header("ターゲットのずれ（入力ソースの座標で）")]
         [Tooltip("目の位置から頭の骨までのずれ（m）")]
         [SerializeField] Vector3 headPositionOffset = new Vector3(0f, -0.09f, -0.08f);
-        [Tooltip("コントローラーの位置から手首までのずれ（m）。左右で共通")]
+        [Tooltip("コントローラーの位置から手首までのずれ（m）。左右で共通。素手（ハンドトラッキング）の手首は、手の入力ソースが " +
+                 "HandPoseConvention.ControllerToWrist だけ前にずらしたコントローラーの姿勢にして渡すので、これと同じ値にしておく（2026-12-14）")]
         [SerializeField] Vector3 handPositionOffset = new Vector3(0f, -0.02f, -0.08f);
         [Tooltip("回転のずれを、起動時のTポーズの骨の向きから自動で求める。モデルごとの骨の軸の違いを吸収する")]
         [SerializeField] bool autoRotationOffsets = true;

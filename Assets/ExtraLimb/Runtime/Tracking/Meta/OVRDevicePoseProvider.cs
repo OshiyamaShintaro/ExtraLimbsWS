@@ -24,10 +24,11 @@ namespace ExtraLimb.Tracking.Meta
                 // 追跡できていない機器だけを出す（すべて追跡中なら何も出さない）
                 var missing = new System.Collections.Generic.List<string>();
                 if (!IsTracked(head)) missing.Add("HMD");
-                if (!IsTracked(leftHand)) missing.Add("左コントローラー");
-                if (!IsTracked(rightHand)) missing.Add("右コントローラー");
+                // 手はコントローラーでも素手（ハンドトラッキング）でもよい（2026-12-14）
+                if (!IsTracked(leftHand)) missing.Add("左手");
+                if (!IsTracked(rightHand)) missing.Add("右手");
                 if (missing.Count == 0) return "";
-                return missing.Count == 3 ? "HMD とコントローラーを追跡していません" : $"{string.Join("・", missing)}を追跡していません";
+                return missing.Count == 3 ? "HMD と両手を追跡していません" : $"{string.Join("・", missing)}を追跡していません";
             }
         }
 
