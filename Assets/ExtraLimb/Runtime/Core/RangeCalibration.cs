@@ -131,10 +131,16 @@ namespace ExtraLimb.Core
         public bool ForwardOnly => !neutral && ends.Length == 0;
 
         /// <summary>
-        /// 左右を別々に測るときも両側を一度に測る姿勢か（楽な姿勢と、すねの振りの前の向きを兼ねる・前の向きのためだけの姿勢。2026-12-09）。
-        /// 前の向きは両脚を伸ばして測るので、膝を伸ばす姿勢は両脚で行う。
+        /// 左右を別々に測るときも両側を一度に測る姿勢か（楽な姿勢だけ。2026-12-09）。
+        /// 膝を伸ばす姿勢は、2026-12-14 から両脚を一度にではなく右脚・左脚の順に1本ずつ伸ばす（ExtendsLeg）。
         /// </summary>
-        public bool Bilateral => neutral || forwardRole != ForwardPoseRole.None || ForwardOnly;
+        public bool Bilateral => neutral;
+
+        /// <summary>
+        /// 脚を伸ばす姿勢か（すねの振りの前の向きを測る「膝を伸ばす」。前の向きのためだけの姿勢も。2026-12-14）。
+        /// 右脚・左脚の順に1本ずつ伸ばしてもらい、楽な姿勢のすぐ後、ほかの片側の姿勢より前に測る（前の向きを決めてから残りを記録するため）。
+        /// </summary>
+        public bool ExtendsLeg => forwardRole == ForwardPoseRole.Extended;
 
         /// <summary>その型でこの姿勢を測るか。</summary>
         public bool AppliesTo(AxisMapping mapping)
@@ -157,6 +163,7 @@ namespace ExtraLimb.Core
     /// 肘は測らない（今のゲインのまま）。肩の x（上体のひねり）も測らない。
     /// 足首・膝は、楽な姿勢と膝を伸ばす姿勢で、すねの振りによる前の向きも測る（ForwardPoseRole。2026-12-03）。
     /// 前の向きを決めてから残りの姿勢を記録するので、膝を伸ばす姿勢は楽な姿勢のすぐ後に置く。
+    /// 膝を伸ばす姿勢は右脚・左脚の順に1本ずつ行う（2026-12-14。RangeCalibrationRun.Begin）。
     /// </summary>
     public static class RangeRecipes
     {
@@ -248,6 +255,9 @@ namespace ExtraLimb.Core
         // 片側ずつ測るときの案内（{0}＝右・左、{1}＝外向き＝右・左）。ほかの姿勢は「右：」「左：」を前に付ける
         static readonly Dictionary<string, string> SidePrompts = new Dictionary<string, string>
         {
+            { "ankle_extend", "{0}膝を伸ばして、{0}足を前へ伸ばしてください" },
+            { "knee_extend", "{0}膝を伸ばして、{0}足を前へ伸ばしてください" },
+            { "knee_extend_front", "{0}膝を伸ばして、{0}足を前へ伸ばしてください" },
             { "shoulder_up", "{0}肩をできるだけ上へすくめてください" },
             { "shoulder_down", "{0}肩をできるだけ下げてください" },
             { "shoulder_forward", "{0}肩をできるだけ前へ出してください" },
@@ -519,6 +529,9 @@ namespace ExtraLimb.Core
     /// 楽な姿勢（neutral）では入力の値を 0 として記録する（記録の直前に Re-center するため）。
     /// 左右を別々に測るとき（bothSides、2026-12-09）は、両側を一度に測る姿勢（RangePose.Bilateral）の後に、右の姿勢をすべて、
     /// 続けて左の姿勢をすべて測る。右の記録から右の部位の、左の記録から左の部位の可動域を作る。
+    /// 脚を伸ばす姿勢（RangePose.ExtendsLeg）は、楽な姿勢のすぐ後に右脚・左脚の順に1本ずつ測る（2026-12-14。両脚を一度に伸ばさない）。
+    /// 右だけを測るときも、左脚で前の向きを測るなら（leftLegForward）、右脚の後に左脚を伸ばす歩を足す（記録はしない）。
+    /// 前の向きは最後の脚を伸ばした歩で決まるので、それより前の歩で記録した値は ReplaceRight・ReplaceLeft で記録し直す。
     /// </summary>
     public class RangeCalibrationRun
     {
@@ -580,9 +593,10 @@ namespace ExtraLimb.Core
 
         /// <summary>
         /// 始める。mapping は右の追加肢のマッピングの型（型で測る姿勢が変わる）。withForward なら、すねの振りで前の向きも測る並び
-        /// （RangeRecipes.For）。bothSides なら左右を別々に測る。測らない部位なら false。
+        /// （RangeRecipes.For）。bothSides なら左右を別々に測る。右だけを測るとき leftLegForward なら、脚を伸ばす姿勢で左脚も伸ばしてもらう
+        /// （前の向きを両脚で測るため。左の記録はしない）。測らない部位なら false。
         /// </summary>
-        public bool Begin(BodySite site, AxisMapping mapping, bool withForward = false, bool bothSides = false)
+        public bool Begin(BodySite site, AxisMapping mapping, bool withForward = false, bool bothSides = false, bool leftLegForward = false)
         {
             var list = RangeRecipes.For(site, mapping, withForward);
             if (list.Count == 0) return false;
@@ -592,15 +606,23 @@ namespace ExtraLimb.Core
             poses.Clear();
             if (!bothSides)
             {
-                foreach (var pose in list) steps.Add(new RangeStep(pose, RangeSide.Right));
+                foreach (var pose in list)
+                {
+                    steps.Add(new RangeStep(pose, RangeSide.Right));
+                    if (leftLegForward && pose.ExtendsLeg) steps.Add(new RangeStep(pose, RangeSide.Left));
+                }
             }
             else
             {
+                // 楽な姿勢（両側） → 脚を伸ばす（右脚 → 左脚） → 右の残り → 左の残り
                 foreach (var pose in list)
                     if (pose.Bilateral) steps.Add(new RangeStep(pose, RangeSide.Both));
                 foreach (var side in new[] { RangeSide.Right, RangeSide.Left })
                     foreach (var pose in list)
-                        if (!pose.Bilateral) steps.Add(new RangeStep(pose, side));
+                        if (pose.ExtendsLeg) steps.Add(new RangeStep(pose, side));
+                foreach (var side in new[] { RangeSide.Right, RangeSide.Left })
+                    foreach (var pose in list)
+                        if (!pose.Bilateral && !pose.ExtendsLeg) steps.Add(new RangeStep(pose, side));
             }
             foreach (var step in steps) poses.Add(step.pose);
             captured.Clear();
@@ -625,6 +647,36 @@ namespace ExtraLimb.Core
             var leftRecord = BothSides && step.RecordsLeft ? new RangePoseRecord(pose.id, pose.neutral ? InputChannels.Zero : left) : null;
             captured.Add((rightRecord, leftRecord));
             Index++;
+            return true;
+        }
+
+        /// <summary>その歩が、脚を伸ばす歩の最後か（前の向きはここで決まる。後に脚を伸ばす歩がない）。</summary>
+        public bool IsLastLegExtension(int index)
+        {
+            if (index < 0 || index >= steps.Count || !steps[index].pose.ExtendsLeg) return false;
+            for (int i = index + 1; i < steps.Count; i++)
+                if (steps[i].pose.ExtendsLeg) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// 記録した歩の右の値を記録し直す（前の向きが後で決まったとき、その体の軸で求め直した値に替える。2026-12-14）。
+        /// まだ記録していない歩や、右を記録していない歩なら false。楽な姿勢は 0 のまま。
+        /// </summary>
+        public bool ReplaceRight(int index, InputChannels channels)
+        {
+            if (index < 0 || index >= captured.Count || captured[index].right == null) return false;
+            var pose = steps[index].pose;
+            captured[index] = (new RangePoseRecord(pose.id, pose.neutral ? InputChannels.Zero : channels), captured[index].left);
+            return true;
+        }
+
+        /// <summary>記録した歩の左の値を記録し直す（ReplaceRight の左）。</summary>
+        public bool ReplaceLeft(int index, InputChannels channels)
+        {
+            if (index < 0 || index >= captured.Count || captured[index].left == null) return false;
+            var pose = steps[index].pose;
+            captured[index] = (captured[index].right, new RangePoseRecord(pose.id, pose.neutral ? InputChannels.Zero : channels));
             return true;
         }
 

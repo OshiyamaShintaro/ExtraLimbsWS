@@ -404,11 +404,10 @@ namespace ExtraLimb.Tests.EditMode
         [Test]
         public void NoticeLayout_ForwardPromptsBreakBetweenWords()
         {
-            // 前の向きを測る案内（すねの振り、2026-12-03。足首・膝の可動域の「膝を伸ばす」でも両脚のときに出す）も、語の途中で折らずに大きく出る
+            // 前の向きを測る案内（すねの振り、2026-12-03。2026-12-14 から脚は1本ずつ伸ばす）も、語の途中で折らずに大きく出る
             foreach (var text in new[]
             {
-                ConditionRunner.ForwardBentPrompt, ConditionRunner.ForwardExtendBothPrompt,
-                ConditionRunner.ForwardExtendRightPrompt, ConditionRunner.ForwardExtendLeftPrompt,
+                ConditionRunner.ForwardBentPrompt, ConditionRunner.ForwardExtendRightPrompt, ConditionRunner.ForwardExtendLeftPrompt,
             })
             {
                 var layout = HmdNotice.Layout(text, NoticeFont, NoticeChars, NoticeMaxHeight);

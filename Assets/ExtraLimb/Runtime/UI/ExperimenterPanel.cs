@@ -675,11 +675,11 @@ namespace ExtraLimb.UI
             Text($"どの軸も、可動域の真ん中の {session.ReachFraction * 100f:F0}% にターゲットの範囲を合わせ、両端に {RangeGains.EndSlack(session.ReachFraction) * 100f:F0}% ずつ余裕を残すよう、軸と向きごとにゲインを決めます（端の姿勢まで動かしきらなくても一番外のターゲットに届く）。" +
                  "楽な姿勢が可動域の端になる軸（足首・膝の左右・上下・前後。左右は正面が左の端、脚を横へ45°開いた姿勢が右の端）は、楽な姿勢の側の余裕の分だけ、" +
                  "休めの手先をターゲットの範囲の外に置きます（足を床へ下ろしきらなくても下に届く）。" +
-                 "実験モードでは左右を別々に測り（楽な姿勢の後、右の姿勢をすべて、続けて左の姿勢をすべて）、左の追加肢は左で測った値を使います（デモモードで左を測っていなければ、右で測った値を左右反転して使います）。" +
+                 "実験モードでは左右を別々に測り（楽な姿勢 → 膝を伸ばす：右脚・左脚の順に1本ずつ → 右の残りの姿勢 → 左の残りの姿勢）、左の追加肢は左で測った値を使います（デモモードで左を測っていなければ、右で測った値を左右反転して使います）。" +
                  "2本のときは、ターゲットを左右で受け持ちます（右は正中より右と真ん中の列、左はその逆。真ん中の列から反対側へ少し先まで届く）。" +
                  "膝の前後は、並進の型なら膝を前へ出し、曲げ伸ばし（膝と足首の2点）・すねを振る型なら膝を伸ばして測ります（型を変えたら測り直し）。" +
-                 "足首のトラッカーがあれば、測るたびにすねの振り（膝を曲げて座る → 膝を伸ばす）で体の前の向きも測り直します（可動域は体の前の向きで測るため）。" +
-                 "足首・膝は楽な姿勢と膝を伸ばす姿勢で兼ね（膝の曲げ伸ばしは1回）、肩は始めに別に測ります",
+                 "足首のトラッカーがあれば、測るたびにすねの振り（膝を曲げて座る → 右膝・左膝を1本ずつ伸ばす）で体の前の向きも測り直します（可動域は体の前の向きで測るため。両脚の向きを平均）。" +
+                 "足首・膝は楽な姿勢と膝を伸ばす姿勢で兼ね（膝の曲げ伸ばしは1回ずつ。先に伸ばした右脚の値は、左脚で前の向きが決まった後に記録し直します）、肩は始めに別に測ります",
                 "el-muted", help);
         }
 
@@ -2069,7 +2069,7 @@ namespace ExtraLimb.UI
                 if (measuringForward)
                 {
                     int step = runner.ForwardStep;
-                    instruction = $"{siteName}　姿勢 {step + 1}/{total}：前の向き（すねの振り）・{ConditionRunner.ForwardPoseNames[step]}\n" +
+                    instruction = $"{siteName}　姿勢 {step + 1}/{total}：前の向き（すねの振り）・{runner.ForwardPoseName(step)}\n" +
                                   $"HMD：{runner.ForwardPrompt}\n参加者がその姿勢で止まったら B かコントローラーのトリガー" +
                                   (runner.ForwardError.Length > 0
                                       ? $"\n前の向きを測れません。もう一度伸ばしてもらって記録してください（膝を曲げるところからは「1つ戻る」）：\n・{runner.ForwardError.Replace("\n", "\n・")}"
@@ -2082,9 +2082,9 @@ namespace ExtraLimb.UI
                     {
                         var role = runner.RangeSharesForward ? pose.forwardRole : ForwardPoseRole.None;
                         string forwardNote = role == ForwardPoseRole.Bent ? "\n前の向き：ここで足首の位置も覚えます（膝を曲げて座る）"
-                            : role == ForwardPoseRole.Extended ? "\n前の向き：ここで前の向きを求めてから、可動域を記録します（膝を伸ばす）"
+                            : role == ForwardPoseRole.Extended ? ExtendedLegNote(run)
                             : "";
-                        string poseName = run.BothSides ? RangeRecipes.NameFor(pose, run.CurrentSide) : pose.name;
+                        string poseName = run.BothSides || pose.ExtendsLeg ? RangeRecipes.NameFor(pose, run.CurrentSide) : pose.name;
                         instruction = $"{siteName}　姿勢 {offset + run.Index + 1}/{total}：{poseName}\n" +
                                       $"HMD：{runner.CurrentRangePrompt.Replace("\n", "")}\n" +
                                       (pose.neutral ? "参加者が楽な姿勢で止まったら B かコントローラーのトリガー（ここで Re-center します。課題の始めもこの姿勢です）"
@@ -2115,6 +2115,21 @@ namespace ExtraLimb.UI
                                  (measuringForward || (runner.RangeSharesForward && run.Current != null && run.Current.forwardRole == ForwardPoseRole.Extended));
             warn = forwardFailed || (active && !measuringForward && run.Current == null);
             return instruction;
+        }
+
+        // 脚を伸ばす歩（1本ずつ。2026-12-14）の、前の向きについての添え書き
+        string ExtendedLegNote(RangeCalibrationRun run)
+        {
+            bool recordsNothing = !run.BothSides && run.CurrentSide == RangeSide.Left;
+            string only = recordsNothing ? "（左脚は前の向きを測るためだけに伸ばしてもらいます。可動域は記録しません）" : "";
+            if (!runner.RangeStepDecidesForward)
+                return $"\n前の向き：ここでこの脚の足首の位置を覚えます（前の向きは、もう片方の脚も伸ばしてから求めます）{only}";
+            bool earlier = false;
+            for (int i = 0; i < run.Index && i < run.Count; i++)
+                if (run.Steps[i].pose.ExtendsLeg) earlier = true;
+            return earlier
+                ? $"\n前の向き：ここで両脚から前の向きを求めてから、可動域を記録します（先に伸ばした脚の値も、この向きで記録し直します）{only}"
+                : $"\n前の向き：ここで前の向きを求めてから、可動域を記録します（膝を伸ばす）{only}";
         }
 
         // 測っている間：今測っている側の入力の、手先の軸の値（その追加肢のマッピングの型を通した u）。両側の姿勢では右

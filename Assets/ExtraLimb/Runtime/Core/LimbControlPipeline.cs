@@ -62,6 +62,12 @@ namespace ExtraLimb.Core
         /// <summary>直近の入力の6つの値（フィルタ後、体の軸）。</summary>
         public InputChannels LastChannels { get; private set; } = InputChannels.Zero;
 
+        /// <summary>
+        /// 直近の入力を、体の軸に直す前の形で（LastChannels のもと）。前の向きを変えた後に ToChannels(InputSnapshot) で今の体の軸の値にできる
+        /// （可動域のキャリブレーションで、前の向きが決まる前に記録した姿勢を記録し直すため。2026-12-14）。
+        /// </summary>
+        public InputSnapshot LastInput { get; private set; } = new InputSnapshot(PoseDelta.Zero, false, Vector3.zero, Vector3.zero);
+
         /// <summary>直近のターゲット p_t（根元の座標）。</summary>
         public Vector3 Target => Law.Target;
 
@@ -121,6 +127,7 @@ namespace ExtraLimb.Core
             LastDelta = PoseDelta.Zero;
             LastDisplacement = Vector3.zero;
             LastChannels = InputChannels.Zero;
+            LastInput = new InputSnapshot(PoseDelta.Zero, false, Vector3.zero, Vector3.zero);
         }
 
         /// <summary>
@@ -151,6 +158,17 @@ namespace ExtraLimb.Core
             return new InputChannels(translation, BodyFrame.ToBody(rotationInReference), kneeExtension);
         }
 
+        /// <summary>
+        /// 覚えておいた入力（LastInput）を、今の体の軸の6つの値にする。前の向きを変えていなければ、そのときの LastChannels と同じ。
+        /// </summary>
+        public InputChannels ToChannels(InputSnapshot input)
+        {
+            float kneeExtension = input.hasKnee
+                ? KneeExtensionEstimator.Extension(BodyFrame.ToBody(input.expectedSegment), BodyFrame.ToBody(input.segment))
+                : 0f;
+            return ToChannels(input.delta, kneeExtension);
+        }
+
         /// <summary>Re-center 時からの入力の回転 Δq（入力の局所軸まわり）を、基準の座標の回転に直す。</summary>
         public Quaternion RotationInReference(Quaternion deltaRotation)
         {
@@ -168,12 +186,36 @@ namespace ExtraLimb.Core
 
             LastDelta = Calibrator.Compute(reference, input);
             var filtered = dt > 0f ? Filter.Filter(LastDelta, dt) : LastDelta;
+            var thigh = RotationInReference(filtered.rotation);
             float kneeExtension = ankle.HasValue
-                ? KneeExtension.Step(KneeExtensionEstimator.Segment(reference, input, ankle.Value), RotationInReference(filtered.rotation), BodyFrame, dt)
+                ? KneeExtension.Step(KneeExtensionEstimator.Segment(reference, input, ankle.Value), thigh, BodyFrame, dt)
                 : 0f;
+            bool hasKnee = ankle.HasValue && KneeExtension.HasNeutral;
+            LastInput = new InputSnapshot(filtered, hasKnee, hasKnee ? thigh * KneeExtension.NeutralSegment : Vector3.zero,
+                hasKnee ? KneeExtension.LastSegment : Vector3.zero);
             LastChannels = ToChannels(filtered, kneeExtension);
             LastDisplacement = Config.axisMapping.Apply(LastChannels);
             return Law.Step(new ControlInput(LastDisplacement), ControlParams.From(Config).WithAxisGains(AxisGains), dt);
+        }
+    }
+
+    /// <summary>
+    /// 体の軸に直す前の入力（LimbControlPipeline.LastInput）。Re-center 時からの変位（フィルタ後、基準の座標）と、
+    /// 膝の曲げ伸ばしを求めるすねの線（膝の角度が変わらなかったときの線と今の線、基準の座標）。2026-12-14。
+    /// </summary>
+    public readonly struct InputSnapshot
+    {
+        public readonly PoseDelta delta;
+        public readonly bool hasKnee;
+        public readonly Vector3 expectedSegment;
+        public readonly Vector3 segment;
+
+        public InputSnapshot(PoseDelta delta, bool hasKnee, Vector3 expectedSegment, Vector3 segment)
+        {
+            this.delta = delta;
+            this.hasKnee = hasKnee;
+            this.expectedSegment = expectedSegment;
+            this.segment = segment;
         }
     }
 }

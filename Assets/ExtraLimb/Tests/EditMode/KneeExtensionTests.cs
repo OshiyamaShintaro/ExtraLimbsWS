@@ -71,6 +71,29 @@ namespace ExtraLimb.Tests.EditMode
         }
 
         [Test]
+        public void LastInput_AfterForwardChange_MatchesMeasuringAgain()
+        {
+            // 可動域で先に伸ばした脚の値を、後で決まった前の向きで求め直す（2026-12-14）：前の向きを変えた後にもう一度測った値と同じ
+            var pipeline = Recentered();
+            Step(pipeline, 10f, 70f, 15f);
+            var input = pipeline.LastInput;
+            var before = pipeline.LastChannels;
+            var same = pipeline.ToChannels(input);
+            TestMath.AreClose(before.translation, same.translation);
+            TestMath.AreClose(before.rotation, same.rotation);
+            Assert.That(same.kneeExtension, Is.EqualTo(before.kneeExtension).Within(1e-5f));
+
+            Assert.That(pipeline.BodyFrame.TrySetForward(Heading * Quaternion.AngleAxis(15f, Vector3.up) * Vector3.forward, 0.01f), Is.True);
+            var again = pipeline.ToChannels(input);
+            Step(pipeline, 10f, 70f, 15f);
+            var measured = pipeline.LastChannels;
+            TestMath.AreClose(measured.translation, again.translation);
+            TestMath.AreClose(measured.rotation, again.rotation);
+            Assert.That(again.kneeExtension, Is.EqualTo(measured.kneeExtension).Within(1e-4f));
+            Assert.That(Vector3.Distance(before.translation, again.translation), Is.GreaterThan(0.005f), "前の向きを変えたので値も変わる");
+        }
+
+        [Test]
         public void ExtendingKnee_MovesHandForwardOnly()
         {
             var pipeline = Recentered();

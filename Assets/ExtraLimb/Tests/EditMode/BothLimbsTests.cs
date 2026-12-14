@@ -88,16 +88,82 @@ namespace ExtraLimb.Tests.EditMode
         }
 
         [Test]
-        public void RangeRun_BothSides_ExtendsBothLegsTogether()
+        public void RangeRun_BothSides_ExtendsRightLegThenLeft()
         {
-            // 足首：楽な姿勢と「足を伸ばす」（前の向きも測る）は両脚で、「横へ45°開く」だけ片側ずつ
+            // 足首：楽な姿勢だけ両脚で、「足を伸ばす」（前の向きも測る）は右脚・左脚の順に1本ずつ、その後に片側の残り（2026-12-14）
             var run = new RangeCalibrationRun();
             Assert.That(run.Begin(BodySite.RightAnkle, AxisMapping.Identity, true, bothSides: true), Is.True);
             var steps = run.Steps.Select(s => (s.pose.id, s.side)).ToList();
             Assert.That(steps, Is.EqualTo(new[]
             {
-                ("ankle_down", RangeSide.Both), ("ankle_extend", RangeSide.Both), ("ankle_right", RangeSide.Right), ("ankle_right", RangeSide.Left),
+                ("ankle_down", RangeSide.Both), ("ankle_extend", RangeSide.Right), ("ankle_extend", RangeSide.Left),
+                ("ankle_right", RangeSide.Right), ("ankle_right", RangeSide.Left),
             }));
+            // 前の向きは最後に伸ばす左脚で決まる
+            Assert.That(run.IsLastLegExtension(1), Is.False);
+            Assert.That(run.IsLastLegExtension(2), Is.True);
+            Assert.That(run.IsLastLegExtension(3), Is.False, "脚を伸ばす歩ではない");
+        }
+
+        [Test]
+        public void RangeRun_BothSides_Knee_ExtendsLegsBeforeOtherPoses()
+        {
+            // 膝（並進の型、前の向きも測る）：前の向きのためだけの「膝を伸ばす」も1本ずつ、右と左の残りの姿勢より前
+            var run = new RangeCalibrationRun();
+            Assert.That(run.Begin(BodySite.RightKnee, AxisMapping.Identity, true, bothSides: true), Is.True);
+            var steps = run.Steps.Select(s => (s.pose.id, s.side)).ToList();
+            Assert.That(steps.Take(3), Is.EqualTo(new[]
+            {
+                ("knee_down", RangeSide.Both), ("knee_extend_front", RangeSide.Right), ("knee_extend_front", RangeSide.Left),
+            }));
+            Assert.That(steps.Skip(3).Take(3).All(s => s.side == RangeSide.Right), Is.True);
+            Assert.That(steps.Skip(6).All(s => s.side == RangeSide.Left), Is.True);
+            Assert.That(steps.Count(s => s.side == RangeSide.Both), Is.EqualTo(1), "両脚を一度に動かす歩は楽な姿勢だけ");
+        }
+
+        [Test]
+        public void RangeRun_RightOnly_WithLeftLegForward_AddsLeftExtensionWithoutRecord()
+        {
+            // 右だけを測るときも、前の向きのために左脚も伸ばしてもらう（左の記録はしない）
+            var run = new RangeCalibrationRun();
+            Assert.That(run.Begin(BodySite.RightAnkle, AxisMapping.Identity, true, bothSides: false, leftLegForward: true), Is.True);
+            var steps = run.Steps.Select(s => (s.pose.id, s.side)).ToList();
+            Assert.That(steps, Is.EqualTo(new[]
+            {
+                ("ankle_down", RangeSide.Right), ("ankle_extend", RangeSide.Right), ("ankle_extend", RangeSide.Left), ("ankle_right", RangeSide.Right),
+            }));
+            run.Capture(InputChannels.Zero);
+            run.Capture(new InputChannels(new Vector3(0f, 0.2f, 0.3f), Vector3.zero));
+            run.Capture(new InputChannels(new Vector3(9f, 9f, 9f), Vector3.zero));
+            run.Capture(new InputChannels(new Vector3(0.12f, 0f, 0f), Vector3.zero));
+            var right = run.Build("t");
+            Assert.That(right.poses.Select(r => r.poseId), Is.EqualTo(new[] { "ankle_down", "ankle_extend", "ankle_right" }));
+            Assert.That(right.Find("ankle_extend").translation.z, Is.EqualTo(0.3f).Within(Tol), "左脚の歩の値は右に入らない");
+            Assert.That(run.BuildLeft("t"), Is.Null);
+        }
+
+        [Test]
+        public void RangeRun_ReplaceRight_RerecordsTheEarlierLeg()
+        {
+            // 右脚を伸ばした値は前の向きが決まる前に記録するので、左脚の後で記録し直す
+            var run = new RangeCalibrationRun();
+            run.Begin(BodySite.RightAnkle, AxisMapping.Identity, true, bothSides: true);
+            run.Capture(InputChannels.Zero, InputChannels.Zero);
+            run.Capture(new InputChannels(new Vector3(0.05f, 0.2f, 0.28f), Vector3.zero), InputChannels.Zero);
+            run.Capture(InputChannels.Zero, new InputChannels(new Vector3(-0.04f, 0.18f, 0.3f), Vector3.zero));
+            Assert.That(run.ReplaceRight(1, new InputChannels(new Vector3(0f, 0.2f, 0.29f), Vector3.zero)), Is.True);
+            Assert.That(run.ReplaceRight(2, InputChannels.Zero), Is.False, "左脚の歩には右の記録がない");
+            Assert.That(run.ReplaceRight(3, InputChannels.Zero), Is.False, "まだ記録していない歩");
+            Assert.That(run.ReplaceLeft(2, new InputChannels(new Vector3(0f, 0.18f, 0.31f), Vector3.zero)), Is.True);
+            run.Capture(new InputChannels(new Vector3(0.12f, 0f, 0f), Vector3.zero), InputChannels.Zero);
+            run.Capture(InputChannels.Zero, new InputChannels(new Vector3(-0.1f, 0f, 0f), Vector3.zero));
+            var right = run.Build("t");
+            var left = run.BuildLeft("t");
+            Assert.That(right.Find("ankle_extend").translation.x, Is.EqualTo(0f).Within(Tol));
+            Assert.That(right.Find("ankle_extend").translation.z, Is.EqualTo(0.29f).Within(Tol));
+            Assert.That(left.Find("ankle_extend").translation.z, Is.EqualTo(0.31f).Within(Tol));
+            Assert.That(right.poses.Count, Is.EqualTo(3));
+            Assert.That(left.poses.Count, Is.EqualTo(3));
         }
 
         [Test]
@@ -124,6 +190,12 @@ namespace ExtraLimb.Tests.EditMode
             var open = RangeRecipes.For(BodySite.RightAnkle).First(p => p.id == "ankle_right");
             Assert.That(RangeRecipes.PromptFor(open, RangeSide.Left), Is.EqualTo("足を床につけたまま、左脚を左へ45°くらい開いてください"));
             Assert.That(RangeRecipes.NameFor(open, RangeSide.Right), Is.EqualTo("右：横へ45°開く"));
+            // 脚を伸ばす姿勢は1本ずつなので、伸ばす脚を名指しする（2026-12-14）
+            var extend = RangeRecipes.For(BodySite.RightKnee).First(p => p.id == "knee_extend");
+            Assert.That(RangeRecipes.PromptFor(extend, RangeSide.Right), Is.EqualTo("右膝を伸ばして、右足を前へ伸ばしてください"));
+            Assert.That(RangeRecipes.PromptFor(extend, RangeSide.Left), Is.EqualTo(ConditionRunner.ForwardExtendLeftPrompt));
+            var ankleExtend = RangeRecipes.For(BodySite.RightAnkle).First(p => p.id == "ankle_extend");
+            Assert.That(RangeRecipes.PromptFor(ankleExtend, RangeSide.Right), Is.EqualTo(ConditionRunner.ForwardExtendRightPrompt));
         }
 
         [Test]
