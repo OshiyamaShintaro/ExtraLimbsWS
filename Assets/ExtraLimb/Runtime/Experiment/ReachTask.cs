@@ -195,6 +195,13 @@ namespace ExtraLimb.Experiment
 
         void OnSessionEvent(SessionEvent e)
         {
+            // 正面リセット（Meta ボタンを受け止めたときも）の後は、新しい向きで円を置き直す（2026-12-13）。
+            // 課題の途中なら ConditionRunner が中止するので、中止した後（LateUpdate）に置き直す
+            if (e.type == SessionEventTypes.ViewReset && e.origin != ChangeOrigins.Replay)
+            {
+                placeRequested = true;
+                return;
+            }
             if (e.type != SessionEventTypes.RecenterRequest || e.origin == ChangeOrigins.System || e.origin == ChangeOrigins.Replay) return;
             // 円を置く前なら、最初の Re-center（校正のとき）で置く。体を解いた後（LateUpdate）に置く
             if (!placed)

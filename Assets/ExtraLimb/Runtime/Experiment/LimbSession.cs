@@ -108,6 +108,9 @@ namespace ExtraLimb.Experiment
         string assignMessage = "";
         bool tickedAfterBody;
         int lastTickFrame = -1;
+        // 正面リセットをしたフレームと、そのときの出どころ。次のフレーム以降に体を解いた後（頭のターゲットが新しい姿勢になってから）アバターを座り直させる
+        int seatAfterViewResetFrame = -1;
+        string seatAfterViewResetOrigin = ChangeOrigins.Api;
         string bodyMessage = "";
 
         // 可動域（右の部位ごと）と、ゲインを決めるときのターゲットの位置（ワールド）
@@ -678,11 +681,13 @@ namespace ExtraLimb.Experiment
             if (limb == null) Debug.LogError("[ExtraLimb] 右の ExtraLimbRig がシーンにないため、追加肢を動かせません", this);
             if (bindings == null) bindings = TrackerBindingService.Find();
             if (avatar != null) avatar.BodySolved += OnBodySolved;
+            ViewAlignment.Reset += OnViewReset;
         }
 
         void OnDisable()
         {
             if (avatar != null) avatar.BodySolved -= OnBodySolved;
+            ViewAlignment.Reset -= OnViewReset;
         }
 
         void OnBodySolved() => Tick(afterBody: true);
@@ -1069,6 +1074,37 @@ namespace ExtraLimb.Experiment
             Raise(SessionEventTypes.Body, "session", "seat_pelvis_cm", "", pelvis, $"アバターを今の頭の位置で座り直させました（腰 {pelvis} cm）");
         }
 
+        // ---- 正面リセット（2026-12-13） ----
+
+        /// <summary>
+        /// 正面リセット：今の頭の向きを仮想空間の前（鏡の方）に、頭の水平の位置を座る位置に合わせる（高さは変えない）。
+        /// 参加者に体ごと正面を向いて、まっすぐ前を見てもらってから呼ぶ。OpenXR の空間には触らず、カメラの基準（OVRCameraRig）を回して動かす。
+        /// 合わせたら view_reset のイベントを出し、次のフレームで体を解いた後にアバターを座り直させる（リーチング課題の円は ReachTask が置き直し、
+        /// 課題の途中なら ConditionRunner が中止する）。HMD を追跡していないなどで合わせられなければ false と理由。
+        /// </summary>
+        public bool ResetView(out string error) => ViewAlignment.Align(origin, out error);
+
+        /// <summary>正面リセットができるか（シーンに OVRCameraRig があるか）。</summary>
+        public bool HasViewAligner => ViewAlignment.Provider != null;
+
+        // 正面リセットをした（アプリでも、Meta ボタンを受け止めて合わせ直したときも）：記録に残し、アバターを座り直させる
+        void OnViewReset(ViewResetResult result)
+        {
+            bool system = result.source == ViewResetSources.System;
+            string eventOrigin = system ? ChangeOrigins.System : result.source;
+            string before = $"{Cm(result.headBefore)} {Number(result.yawBefore)}";
+            string after = $"{Cm(result.headAfter)} {Number(result.yawBefore + result.yawChange)}";
+            string shift = $"頭を水平に {result.HorizontalShift * 100f:F1} cm 動かし、{result.yawChange:F1}° 回しました";
+            string message = system
+                ? $"Meta ボタンの正面リセットを受け止めて合わせ直しました（頭の高さを {result.heightCorrection * 100f:F1} cm 戻し、{shift}）"
+                : $"正面リセット：{shift}";
+            Raise(SessionEventTypes.ViewReset, "session", system ? result.trigger : "", before, after, message, eventOrigin);
+            seatAfterViewResetFrame = Time.frameCount;
+            seatAfterViewResetOrigin = eventOrigin;
+        }
+
+        static string Cm(Vector3 position) => $"{Number(position.x * 100f)} {Number(position.y * 100f)} {Number(position.z * 100f)}";
+
         /// <summary>次の計算で、選んでいる追加肢の入力の変位の水平成分を「前」として記録する。</summary>
         public void RequestRecordForward()
         {
@@ -1174,6 +1210,11 @@ namespace ExtraLimb.Experiment
             if (lastTickFrame == Time.frameCount) return;
             lastTickFrame = Time.frameCount;
             tickedAfterBody = afterBody;
+            if (seatAfterViewResetFrame >= 0 && Time.frameCount > seatAfterViewResetFrame)
+            {
+                seatAfterViewResetFrame = -1;
+                using (WithOrigin(seatAfterViewResetOrigin)) SeatAvatar();
+            }
             if (registry == null) return;
             foreach (var channel in channels) channel.Tick(registry, showTargetMarker);
         }

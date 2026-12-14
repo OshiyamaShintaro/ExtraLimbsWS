@@ -173,6 +173,13 @@ namespace ExtraLimb.Experiment
         /// <summary>可動域から決めた軸ごとのゲイン（subject＝right/left、key＝gains、new＝ゲインと休めの位置のずれ、警告。2026-12-02）。</summary>
         public const string RangeGains = "range_gains";
 
+        /// <summary>
+        /// 正面リセット（2026-12-13）。今の頭の向きを仮想空間の前（鏡の方）に、頭の水平の位置を座る位置に合わせた。
+        /// origin＝panel など（アプリの正面リセット）か system（Meta ボタンの正面リセットを受け止めて合わせ直した）、
+        /// key＝system のとき何で気づいたか（jump・ovr・xr）、old＝合わせる前の頭（x y z cm、向き°）、new＝合わせた後の頭と、回した角度・戻した高さ。
+        /// </summary>
+        public const string ViewReset = "view_reset";
+
         public const string LogStart = "log_start";
         public const string LogStop = "log_stop";
     }

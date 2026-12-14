@@ -100,18 +100,18 @@ namespace ExtraLimb.UI
         // デモ（今の設定のままの練習、組み合わせの一覧、実験で使う型）
         Foldout demoSection;
         Label demoPhaseLabel, demoMessage;
-        Button demoStartButton, demoAbortButton;
+        Button demoStartButton, demoAbortButton, demoViewResetButton;
         readonly List<(Button button, int pointIndex, string pointId, BodySite site, MappingPreset preset)> comboButtons =
             new List<(Button, int, string, BodySite, MappingPreset)>();
         readonly List<(Button button, BodySite site, MappingPreset preset)> designChips = new List<(Button, BodySite, MappingPreset)>();
 
         // 次にやること（実験モード。パネルの上に固定し、下の欄をスクロールしても動かない。2026-12-09）
-        enum FlowStep { Plan, Body, TrackerCheck, TrackerChecking, Load, Range, Ranging, Ready, Blocked, Settle, Running, Rating, Done, Break, Finished }
-        enum FlowChip { Plan, Body, Trackers, Range, Condition, Break }
+        enum FlowStep { Plan, Body, TrackerCheck, TrackerChecking, Front, Load, Range, Ranging, Ready, Blocked, Settle, Running, Rating, Done, Break, Finished }
+        enum FlowChip { Plan, Body, Trackers, Front, Range, Condition, Break }
         VisualElement flowCard, flowProgress, flowInputs, flowSecondary, ratingBox;
         Label flowMeta, flowCondition, flowHeadline, flowDetail, flowLive, flowWarning, flowMessage;
         Button flowPrimary, flowPracticeButton, flowPrevButton, flowRedoButton, flowRangeAgainButton, flowCheckAgainButton,
-            flowCheckCancelButton, flowRangeBackButton, flowRangeCancelButton, flowRecenterButton, flowAbortButton, flowRatingEditButton;
+            flowCheckCancelButton, flowRangeBackButton, flowRangeCancelButton, flowRecenterButton, flowAbortButton, flowRatingEditButton, flowViewResetButton;
         // 終えた条件の評価を直すために、評価の欄を開いているか（段階か条件が変わると閉じる）
         bool ratingEditOpen;
         (FlowStep step, int index) ratingEditFor;
@@ -449,6 +449,8 @@ namespace ExtraLimb.UI
             demoPhaseLabel = Text("", "el-phase", demoSection);
             var row = Row(demoSection);
             Btn(row, Key("Re-center", "Space・A"), () => session.RequestRecenter(), true);
+            // 正面リセット：参加者の見ている向きの先に鏡が来るようにする（2026-12-13）
+            demoViewResetButton = Btn(row, "正面リセット", () => runner.ResetView(), true);
             demoStartButton = Btn(row, Key("課題を開始", "Enter"), () => runner.StartPractice(), true);
             demoAbortButton = Btn(row, Key("中止", "Esc"), () => runner.Abort(), true);
             demoAbortButton.AddToClassList("el-button--danger");
@@ -568,6 +570,7 @@ namespace ExtraLimb.UI
             flowRangeBackButton = Btn(flowSecondary, "1つ戻る", () => runner.BackRangePose());
             flowRangeAgainButton = Btn(flowSecondary, "可動域を測り直す", () => runner.StartRangeCalibration());
             flowCheckAgainButton = Btn(flowSecondary, "トラッカーの確認をやり直す", () => runner.StartTrackerCheck());
+            flowViewResetButton = Btn(flowSecondary, "正面リセットをやり直す", () => runner.ResetView());
             flowPrevButton = Btn(flowSecondary, Key("前の条件へ", "Backspace"), () => runner.Previous());
             flowCheckCancelButton = Btn(flowSecondary, "確認をやめる", () => runner.CancelTrackerCheck());
             flowRangeCancelButton = Btn(flowSecondary, Key("やめる", "Esc"), () => runner.CancelRangeCalibration());
@@ -618,6 +621,7 @@ namespace ExtraLimb.UI
             AddChip(prep, "参加者ID", FlowChip.Plan, 0);
             AddChip(prep, "体の寸法", FlowChip.Body, 0);
             AddChip(prep, "トラッカー", FlowChip.Trackers, 0);
+            AddChip(prep, "正面", FlowChip.Front, 0);
             if (plan == null) return;
             for (int block = 0; block < plan.BlockCount; block++)
             {
@@ -1406,6 +1410,7 @@ namespace ExtraLimb.UI
             demoStartButton.SetEnabled(!running && runner.Phase != TrialPhase.Rating);
             demoStartButton.EnableInClassList(PrimaryClass, !running);
             demoAbortButton.SetEnabled(running);
+            demoViewResetButton.SetEnabled(!running && session.HasViewAligner);
             ShowText(demoMessage, runner.Message);
             var check = runner.TrackerCheck;
             bool checking = check.IsActive;
@@ -1491,6 +1496,7 @@ namespace ExtraLimb.UI
             if (phase == TrialPhase.Break) return FlowStep.Break;
             if (!BodyStepDone) return FlowStep.Body;
             if (runner.NeedsTrackerCheck) return FlowStep.TrackerCheck;
+            if (runner.NeedsViewReset) return FlowStep.Front;
             if (runner.Current == null || phase == TrialPhase.Idle) return FlowStep.Load;
             if (phase == TrialPhase.Done) return FlowStep.Done;
             if (runner.NeedsRangeCalibration) return FlowStep.Range;
@@ -1522,7 +1528,7 @@ namespace ExtraLimb.UI
             Action primary = null;
             bool headlineWarn = false, detailWarn = false, rating = false;
             bool recenter = false, practiceButton = false, redo = false, rangeBack = false, rangeAgain = false, checkAgain = false, prev = false,
-                checkCancel = false, rangeCancel = false, abort = false;
+                checkCancel = false, rangeCancel = false, abort = false, viewAgain = false;
             var borrow = new List<VisualElement>();
             bool rangeUsed = upcomingSpec != null && session.UseRangeCalibration && RangeRecipes.Has(BodySites.OnSide(upcomingSpec.inputSite, left: false));
 
@@ -1565,6 +1571,14 @@ namespace ExtraLimb.UI
                     checkCancel = true;
                     break;
                 }
+                case FlowStep.Front:
+                    headline = "参加者に正面を向いてもらい、正面リセット";
+                    detail = "参加者に体ごと正面を向いて座り、まっすぐ前を見てもらってから押します。" +
+                             "押すと、参加者の見ている向きの先に鏡が来ます（目の高さは変わりません）。参加者ごとに1回行います";
+                    primaryLabel = "正面リセット";
+                    primary = () => runner.ResetView();
+                    checkAgain = true;
+                    break;
                 case FlowStep.Load:
                     headline = upcomingSpec != null
                         ? $"ブロック {upcomingSpec.block + 1}（{BodySiteNames.Kind(upcomingSpec.inputSite)}）の最初の条件を読み込む"
@@ -1574,6 +1588,7 @@ namespace ExtraLimb.UI
                     primaryKey = "N";
                     primary = () => runner.Next();
                     checkAgain = true;
+                    viewAgain = true;
                     break;
                 case FlowStep.Range:
                     headline = $"{BodySiteNames.Kind(runner.RangeSite)}の可動域を左右とも測る";
@@ -1583,6 +1598,7 @@ namespace ExtraLimb.UI
                     primaryKey = "B";
                     primary = () => runner.StartRangeCalibration();
                     checkAgain = true;
+                    viewAgain = true;
                     prev = runner.CurrentIndex > 0;
                     break;
                 case FlowStep.Ranging:
@@ -1633,6 +1649,7 @@ namespace ExtraLimb.UI
                     redo = !runner.MatchesCurrent;
                     rangeAgain = rangeUsed;
                     checkAgain = true;
+                    viewAgain = true;
                     prev = runner.CurrentIndex > 0;
                     break;
                 }
@@ -1666,6 +1683,7 @@ namespace ExtraLimb.UI
                     primaryLabel = "次の条件へ";
                     primaryKey = "N";
                     primary = () => runner.Next();
+                    viewAgain = true;
                     break;
                 case FlowStep.Break:
                 {
@@ -1679,6 +1697,7 @@ namespace ExtraLimb.UI
                     primaryLabel = "次のブロックへ";
                     primaryKey = "N";
                     primary = () => runner.Next();
+                    viewAgain = true;
                     break;
                 }
                 case FlowStep.Finished:
@@ -1761,11 +1780,13 @@ namespace ExtraLimb.UI
             }
             Show(flowRangeAgainButton, rangeAgain);
             Show(flowCheckAgainButton, checkAgain);
+            Show(flowViewResetButton, viewAgain);
             Show(flowPrevButton, prev);
             Show(flowCheckCancelButton, checkCancel);
             Show(flowRangeCancelButton, rangeCancel);
             Show(flowAbortButton, abort);
-            Show(flowSecondary, recenter || practiceButton || redo || rangeBack || rangeAgain || checkAgain || prev || checkCancel || rangeCancel || abort || finishedRating);
+            Show(flowSecondary, recenter || practiceButton || redo || rangeBack || rangeAgain || checkAgain || viewAgain || prev || checkCancel || rangeCancel || abort
+                                || finishedRating);
 
             // 左上の表示に出す「次：…」（課題の途中と評価の入力中は、左上に段階が大きく出るので出さない）
             // 休憩は左上に「休憩」と経過時間が大きく出るので、押すボタンを出す
@@ -1803,6 +1824,10 @@ namespace ExtraLimb.UI
                     case FlowChip.Body:
                         done = runner.HasPlan && BodyStepDone;
                         now = step == FlowStep.Body;
+                        break;
+                    case FlowChip.Front:
+                        done = runner.ViewResetDone;
+                        now = step == FlowStep.Front;
                         break;
                     case FlowChip.Trackers:
                         done = plan != null && TrackersVerified(index);

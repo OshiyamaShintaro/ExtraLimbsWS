@@ -389,6 +389,11 @@ namespace ExtraLimb.Experiment
 
         void OnSessionEvent(SessionEvent e)
         {
+            if (e.type == SessionEventTypes.ViewReset && e.origin != ChangeOrigins.Replay)
+            {
+                OnViewReset(e);
+                return;
+            }
             if (e.type == SessionEventTypes.Recenter) OnRecenterDuringRange(e);
             if (e.type != SessionEventTypes.RecenterRequest) return;
             // 可動域の楽な姿勢の記録で頼んだ Re-center は、実験者の Re-center に数えない
@@ -396,6 +401,35 @@ namespace ExtraLimb.Experiment
             recenterRequests++;
             // 開始の前の待ちの間に実験者が Re-center したら、今の姿勢のまま始める
             if (phase == TrialPhase.Settle && e.origin != ChangeOrigins.TrialStart && e.origin != ChangeOrigins.System) settledByHand = true;
+        }
+
+        // 正面リセット（Meta ボタンを受け止めたときも）で見ている向きと円が変わるので、課題の途中なら中止する（2026-12-13）。
+        // 中止は次の Update で行う（記録で view_reset の後に中止が並ぶように。イベントの処理の中で中止すると、中止の行が先に書かれる）。
+        // 中止した後、円は ReachTask が新しい向きで置き直す。開始の前の待ちならやめるだけ
+        void OnViewReset(SessionEvent e)
+        {
+            if (IsRunning) viewResetAbortOrigin = e.origin;
+        }
+
+        void AbortForViewReset()
+        {
+            string origin = viewResetAbortOrigin;
+            viewResetAbortOrigin = null;
+            if (!IsRunning) return;
+            string what = origin == ChangeOrigins.System ? "Meta ボタンで正面リセットされたため" : "正面リセットしたため";
+            using (session != null ? session.WithOrigin(origin) : default)
+            {
+                if (phase == TrialPhase.Settle)
+                {
+                    bool wasPractice = settlePractice;
+                    Abort();
+                    Say(wasPractice ? $"{what}、練習の開始をやめました" : $"{what}、開始をやめました。もう一度開始してください（Enter）");
+                    return;
+                }
+                bool practiceRun = practice;
+                Abort();
+                Say(practiceRun ? $"{what}、練習を中止しました" : $"{what}、課題を中止しました。この条件を始めからやり直してください（開始：Enter）");
+            }
         }
 
         // ---- モード ----
@@ -834,6 +868,37 @@ namespace ExtraLimb.Experiment
                     if (!IsTrackerSiteDone(site)) return true;
                 return false;
             }
+        }
+
+        // ---- 正面リセット（2026-12-13） ----
+
+        // パネルで正面リセットをした参加者（Meta ボタンの正面リセットは数えない）
+        string viewResetFor;
+        // 正面リセットで課題を中止するときの出どころ（次の Update で中止する）。なければ null
+        string viewResetAbortOrigin;
+
+        /// <summary>
+        /// 正面リセットが要るか：実験モードで、この参加者でまだパネルの正面リセットをしていない（HMD のカメラがあるとき）。
+        /// 課題の途中・評価の入力中・トラッカーの確認の途中は false。
+        /// </summary>
+        public bool NeedsViewReset =>
+            IsExperimentMode && plan != null && !ViewResetDone && !IsRunning && phase != TrialPhase.Rating && !trackerCheck.IsActive;
+
+        /// <summary>この参加者でパネルの正面リセットをしたか（HMD のカメラがなければ済みとみなす。提示順がなければ false）。</summary>
+        public bool ViewResetDone => plan != null && (session == null || !session.HasViewAligner || viewResetFor == plan.participantId);
+
+        /// <summary>
+        /// 正面リセット（パネルのボタン）：今の頭の向きを仮想空間の前（鏡の方）に、頭の水平の位置を座る位置に合わせる（高さは変えない）。
+        /// 参加者に体ごと正面を向いて、まっすぐ前を見てもらってから押す。課題の途中なら中止する（OnViewReset）。
+        /// </summary>
+        public bool ResetView()
+        {
+            if (session == null) return Fail("LimbSession がないため、正面リセットできません");
+            bool wasRunning = IsRunning;
+            if (!session.ResetView(out string error)) return Fail(error);
+            if (plan != null) viewResetFor = plan.participantId;
+            if (!wasRunning) Say("正面をリセットしました（参加者の見ている向きの先に鏡が来ます）");
+            return true;
         }
 
         // ---- トラッカーの確認（2026-11-15） ----
@@ -1907,6 +1972,7 @@ namespace ExtraLimb.Experiment
 
         void Update()
         {
+            if (viewResetAbortOrigin != null) AbortForViewReset();
             if (trackerCheck.IsActive) UpdateTrackerCheck();
             if (phase == TrialPhase.Settle) UpdateSettle();
             if (timeline.Running) ProcessCues();
